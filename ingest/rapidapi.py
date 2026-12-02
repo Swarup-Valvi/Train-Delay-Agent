@@ -134,10 +134,15 @@ class RapidApiIrctcProvider(LiveStatusProvider):
     name = "rapidapi-irctc"
 
     def __init__(self, api_key: str | None = None, host: str | None = None, timeout: float = 10.0):
-        self.api_key = api_key if api_key is not None else os.environ.get("RAPIDAPI_KEY", "")
+        self._api_key = api_key
         self.host = host or os.environ.get("RAPIDAPI_HOST", DEFAULT_HOST)
         self.timeout = timeout
         self.last_meta: dict[str, Any] = {}  # train name etc. from the last response
+
+    @property
+    def api_key(self) -> str:
+        # Read at call time so a key saved from the UI takes effect without a restart.
+        return self._api_key if self._api_key is not None else os.environ.get("RAPIDAPI_KEY", "")
 
     def _fetch(self, train_no: str, start_day: int) -> dict:
         if not self.api_key:
@@ -161,7 +166,8 @@ class RapidApiIrctcProvider(LiveStatusProvider):
         body = self._fetch(train_no, start_day)
         data = body.get("data") if isinstance(body, dict) else None
         data = data if isinstance(data, dict) else {}
-        self.last_meta = {"train_name": _first(data, "train_name")}
+        self.last_meta = {"train_name": _first(data, "train_name"),
+                          "origin": _first(data, "source"), "destination": _first(data, "destination")}
         return parse_response(body, train_no, datetime.now().replace(microsecond=0), self.name), data
 
     def get_status(self, train_no: str, run_date: str | None = None) -> LiveStatus:

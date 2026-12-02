@@ -37,16 +37,16 @@ Separately, the poller fetches live status on a schedule and stores one row per 
 
 ## Demo mode and live mode
 
-Real and synthetic data are never stored together. `DATA_MODE` in `.env` picks one of two separate databases:
+A **Demo / Live switch** at the top of the app picks the data source. Real and synthetic data are never stored together; each mode has its own database:
 
-| | `DATA_MODE=demo` (default) | `DATA_MODE=live` |
+| | Demo | Live |
 |---|---|---|
 | Database | `data/demo.duckdb` | `data/live.duckdb` |
-| History | 20 trains × 60 days, synthetic | whatever the poller has collected |
+| History | 20 trains × 60 days, synthetic | whatever has been fetched so far |
 | Live status | `MockProvider` (synthetic) | RapidAPI IRCTC (real) |
-| UI label | orange "Demo mode: synthetic data" | green "Live mode" |
+| Label | orange "Demo: synthetic data" | green "Live" |
 
-The code also refuses to mix them. Seeding synthetic data in live mode, or writing real data into a database that holds synthetic trains (or the other way round), raises `DataMixError`.
+The code also refuses to mix them. Seeding synthetic data into the live database, or writing real data into the demo database (or the other way round), raises `DataMixError`.
 
 ## Quick start
 
@@ -55,39 +55,29 @@ Requires Python 3.11+ (tested on 3.12).
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env          # then put your keys in .env (never in .env.example)
+.venv/bin/streamlit run app/ui.py      # opens http://localhost:8501
 ```
 
-`.env` settings:
+Everything else happens in the app:
 
-| Variable | Needed for | Notes |
-|---|---|---|
-| `GEMINI_API_KEY` | chat | From Google AI Studio. Without it, the stats and chart still work. |
-| `GEMINI_MODEL` | chat | Default `gemini-3.5-flash-lite` |
-| `DATA_MODE` | everything | `demo` or `live` |
-| `RAPIDAPI_KEY` | live mode | Subscribe to the IRCTC API whose host is `irctc1.p.rapidapi.com` |
-| `LATE_THRESHOLD_MIN` | stats | Default 15 |
+- **Demo** works straight away. The synthetic database is built automatically the first time.
+- **Chat** asks for a Gemini API key (from Google AI Studio) the first time. The stats and chart work without one.
+- **Live** asks for a RapidAPI key the first time. Use the IRCTC API whose host is `irctc1.p.rapidapi.com`, and copy its `X-RapidAPI-Key`. Then open **Live tracking** to:
+  - **Track & fetch**: start tracking a train number and fetch its status now;
+  - **Refresh all now**: fetch every tracked train once;
+  - **Auto-update hourly**: poll the tracked trains in the background while the app runs.
 
-`.env` is in `.gitignore`. `.env.example` is committed, so keep it free of real keys.
+Keys entered in the app are saved to `.env` on your computer. `.env` is gitignored, so they're never committed. You can also edit `.env` directly; `.env.example` lists the settings: `GEMINI_API_KEY`, `GEMINI_MODEL`, `RAPIDAPI_KEY`, `LATE_THRESHOLD_MIN`, and `DATA_MODE` (the mode the app opens in, and the mode the command-line tools use).
 
-### Demo mode
+### Command line (optional)
 
 ```bash
-.venv/bin/python -m db.seed               # builds data/demo.duckdb
-.venv/bin/streamlit run app/ui.py         # opens http://localhost:8501
+.venv/bin/python -m db.seed                                      # rebuild the demo database
+DATA_MODE=live .venv/bin/python -m ingest.collect --trains 12951 --interval 3600   # poller without the UI
+.venv/bin/python -m agent.chat                                   # terminal chat
 ```
 
-### Live mode
-
-```bash
-# in .env: DATA_MODE=live and RAPIDAPI_KEY=...
-.venv/bin/python -m ingest.collect --trains 12951 12301 --interval 3600   # leave running
-.venv/bin/streamlit run app/ui.py
-```
-
-The poller and the UI can run at the same time. Both open the database briefly and retry if the other one has it.
-
-A terminal chat (`python -m agent.chat`) is also available.
+The command-line poller and the app can run at the same time. Both open the database briefly and retry if the other one has it.
 
 ## Demo questions
 
@@ -144,8 +134,8 @@ agent/tools.py         search_train, get_live_status, get_delay_summary, get_wor
 agent/chat.py          Gemini function-calling loop
 ingest/provider.py     LiveStatusProvider interface, MockProvider
 ingest/rapidapi.py     RapidAPI IRCTC adapter
-ingest/collect.py      poller
-app/ui.py              Streamlit chat, badge, station chart (works on phones)
+ingest/collect.py      poller (CLI) and AutoPoller (background, used by the UI)
+app/ui.py              Streamlit: Demo/Live switch, live tracking, chat, badge, station chart (works on phones)
 tests/                 pytest
 ```
 
@@ -155,7 +145,7 @@ tests/                 pytest
 .venv/bin/pytest -q
 ```
 
-The suite has 49 tests:
+The suite has 53 tests:
 - **Analytics:** checked against a small dataset with the expected values worked out by hand.
 - **Tools:** including the fallback when the live source fails.
 - **Chat loop:** run with a fake Gemini client.
@@ -163,7 +153,7 @@ The suite has 49 tests:
 - **Poller:** later polls update rows, and one failing train doesn't stop the others.
 - **Mixing guards:** real and synthetic data can't be mixed.
 - **Shared database:** two processes using the file at once.
-- **UI:** a check that the app loads without an API key.
+- **UI:** demo builds its own data, live mode asks for a key, and tracking a train works.
 
 The tests make no network calls.
 
@@ -171,7 +161,7 @@ The tests make no network calls.
 
 - **Live data is crowd-sourced.** The RapidAPI IRCTC API says its running status "may vary". Treat it as a good guide, not the official record.
 - **Request limits.** Free RapidAPI plans allow few requests. Polling 20 trains every 10 minutes is about 2,900 requests a day. Track a few trains hourly instead. Each live-status chat question uses 1 request, or 2 when today's run hasn't started and yesterday's run is checked.
-- **History only builds up while the poller runs.** Live mode starts with no history. Runs the poller missed are simply absent, and a run counts only once it has reached its destination.
+- **History only builds up while fetching runs.** Live mode starts with no history. Auto-update only runs while the app is open, so for unattended collection use the command-line poller. Missed runs are simply absent, and a run counts only once it has reached its destination.
 - **Synthetic patterns are planted.** The weekend effect and the busy junctions (DDU, CNB, PNBE, NGP, BZA) in demo mode were put there by the generator. They say nothing about real trains.
 - **The time-of-day pattern is weak.** Each train runs to one fixed timetable, so the by-hour breakdown only says something if a schedule changes.
 - **"Worst stations" means delay added at each stop**, not raw delay, which would always be highest near the end of a route.

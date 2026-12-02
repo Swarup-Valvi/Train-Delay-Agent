@@ -123,7 +123,8 @@ class FixtureProvider(MockProvider):
     name = "rapidapi-irctc"
 
     def __init__(self, body, fail_for=()):
-        self.body, self.fail_for, self.last_meta = body, set(fail_for), {"train_name": "MUMBAI RAJDHANI"}
+        self.body, self.fail_for = body, set(fail_for)
+        self.last_meta = {"train_name": "MUMBAI RAJDHANI", "origin": "MMCT", "destination": "NDLS"}
 
     def get_status(self, train_no, run_date=None):
         if train_no in self.fail_for:
@@ -155,10 +156,12 @@ def test_poll_inserts_new_train_and_later_poll_updates():
     assert got == {"MMCT": 1, "BVI": 12, "ST": 8, "BRC": 11, "RTM": 12, "NAD": 3, "KOTA": 25}
 
 
-def test_poll_not_started_writes_nothing():
+def test_poll_not_started_tracks_train_but_writes_no_rows():
     con = connect(":memory:")
     body = json.loads((Path(__file__).parent / "fixtures" / "rapidapi_not_started.json").read_text())
     assert poll_once(con, FixtureProvider(body), ["12951"]) == {"12951": 0}
+    assert one(con, "SELECT origin, destination FROM trains WHERE train_no='12951'") == ("MMCT", "NDLS")
+    assert one(con, "SELECT count(*) FROM observations") == (0,)
 
 
 def test_poll_continues_after_failure():
@@ -192,3 +195,31 @@ def test_running_previous_day_used_when_today_not_started(monkeypatch):
                         lambda self, n, d: not_started if d == 0 else arrived)
     s = RapidApiIrctcProvider(api_key="k").get_status("12951")
     assert s.stations == [] and "hasn't started" in s.message
+
+
+def test_poll_db_and_autopoller(tmp_path):
+    import time as _t
+    from ingest.collect import AutoPoller, poll_db
+    db = str(tmp_path / "live.duckdb")
+    assert poll_db(db, FixtureProvider(FIX)) == {}           # nothing tracked yet
+    assert poll_db(db, FixtureProvider(FIX), ["12951"]) == {"12951": 6}
+    ap = AutoPoller(db, FixtureProvider(FIX), interval_s=3600)
+    ap.start()
+    for _ in range(50):
+        if ap.last_run:
+            break
+        _t.sleep(0.1)
+    ap.stop()
+    assert ap.last_result == {"12951": 6}
+
+
+def test_save_env(tmp_path, monkeypatch):
+    import config
+    f = tmp_path / ".env"
+    f.write_text("A=1\nRAPIDAPI_KEY=old\n")
+    config.save_env("RAPIDAPI_KEY", "new", f)
+    config.save_env("DATA_MODE", "live", f)
+    assert f.read_text() == "A=1\nRAPIDAPI_KEY=new\nDATA_MODE=live\n"
+    import os
+    assert os.environ["RAPIDAPI_KEY"] == "new"
+    monkeypatch.delenv("RAPIDAPI_KEY"); monkeypatch.delenv("DATA_MODE")

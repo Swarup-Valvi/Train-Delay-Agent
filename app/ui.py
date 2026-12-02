@@ -52,20 +52,106 @@ def last_train_from_tools(tool_log: list[dict]) -> str | None:
 
 # ---- app ------------------------------------------------------------------
 
-def get_agent():
-    if "agent" not in st.session_state:
+MODE_LABELS = {"Demo": "demo", "Live": "live"}
+
+
+def get_agent(m: str, path: str):
+    key = f"agent_{m}"
+    if key not in st.session_state:
         from agent.chat import ChatAgent
         from agent.tools import Tools
-        st.session_state.agent = ChatAgent(Tools(session, config.provider()))
-    return st.session_state.agent
+        st.session_state[key] = ChatAgent(Tools(lambda: session(path), config.provider(m)))
+    return st.session_state[key]
+
+
+@st.cache_resource
+def get_auto_poller(path: str):
+    from ingest.collect import AutoPoller
+    return AutoPoller(path, config.provider("live"), interval_s=3600)
+
+
+def ensure_demo_data(path: str) -> None:
+    """Build the synthetic demo database the first time it's needed."""
+    with session(path) as con:
+        if con.execute("SELECT count(*) FROM trains").fetchall()[0][0]:
+            return
+        from db.seed import generate
+        with st.spinner("First run: generating the synthetic demo data (a few seconds)..."):
+            generate(con)
+
+
+def describe_poll(res: dict) -> str:
+    """One line per train for a poll result."""
+    parts = []
+    for no, v in res.items():
+        if isinstance(v, int):
+            parts.append(f"{no}: {v} station(s) updated" if v else f"{no}: tracked, no stations reached yet")
+        else:
+            parts.append(f"{no}: {v}")
+    return " · ".join(parts) or "Nothing to update."
+
+
+def key_form(env_key: str, label: str, help_text: str) -> None:
+    with st.form(f"form_{env_key}", clear_on_submit=True):
+        val = st.text_input(label, type="password", help=help_text)
+        if st.form_submit_button("Save key") and val.strip():
+            config.save_env(env_key, val.strip())
+            st.success("Saved to .env on this computer (it's gitignored, never committed).")
+            st.rerun()
+
+
+def live_panel(path: str, has_trains: bool) -> None:
+    from ingest.collect import poll_db
+
+    has_key = bool(os.environ.get("RAPIDAPI_KEY"))
+    with st.expander("Live tracking", expanded=not (has_key and has_trains)):
+        if not has_key:
+            st.write("Live mode needs a RapidAPI key for the IRCTC API (host `irctc1.p.rapidapi.com`).")
+            key_form("RAPIDAPI_KEY", "RapidAPI key", "From the API's playground: the X-RapidAPI-Key value.")
+            return
+
+        with st.form("track", clear_on_submit=True, border=False):
+            c1, c2 = st.columns([3, 2], vertical_alignment="bottom")
+            no = c1.text_input("Track a train", placeholder="Train number, e.g. 12951")
+            go = c2.form_submit_button("Track & fetch", use_container_width=True)
+        if go:
+            no = no.strip()
+            if not (no.isdigit() and len(no) == 5):
+                st.error("Enter a 5-digit train number.")
+            else:
+                with st.spinner(f"Fetching {no}..."):
+                    res = poll_db(path, config.provider("live"), [no])
+                st.session_state.live_msg = describe_poll(res)
+                if isinstance(res.get(no), int):
+                    st.session_state.pending_train = no
+                st.rerun()
+
+        if has_trains:
+            c1, c2 = st.columns(2, vertical_alignment="center")
+            if c1.button("Refresh all now", use_container_width=True,
+                         help="Uses 1-2 API requests per tracked train."):
+                with st.spinner("Fetching all tracked trains..."):
+                    st.session_state.live_msg = describe_poll(poll_db(path, config.provider("live")))
+                st.rerun()
+            poller = get_auto_poller(path)
+            auto = c2.toggle("Auto-update hourly", value=poller.running,
+                             help="Polls every tracked train once an hour while this app is running.")
+            if auto and not poller.running:
+                poller.start()
+            elif not auto and poller.running:
+                poller.stop()
+            if poller.last_run:
+                st.caption(f"Last auto-update {poller.last_run:%d %b %H:%M}: {describe_poll(poller.last_result)}")
+        if msg := st.session_state.pop("live_msg", None):
+            st.info(msg)
+        st.caption("History builds up as runs are fetched. A train needs 5 completed runs before its stats show. "
+                   "Free RapidAPI plans have small request limits.")
 
 
 MOBILE_CSS = """
 <style>
-/* Keep the badge readable when it wraps */
-.badge-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .5rem; }
 @media (max-width: 640px) {
-  .block-container { padding: 1rem .75rem 6rem .75rem !important; }
+  .block-container { padding: 3.75rem .75rem 6rem .75rem !important; }
   h1 { font-size: 1.5rem !important; padding-top: 0 !important; }
   h3 { font-size: 1.1rem !important; }
   [data-testid="stChatMessage"] { padding: .5rem !important; gap: .5rem !important; }
@@ -79,53 +165,64 @@ def main() -> None:
     st.set_page_config(page_title="Train Delay Agent", page_icon="🚆", layout="wide",
                        initial_sidebar_state="collapsed")
     st.markdown(MOBILE_CSS, unsafe_allow_html=True)
+
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    c1.title("🚆 Train Delay Agent")
+    if "mode_label" not in st.session_state:
+        st.session_state.mode_label = "Live" if config.is_live() else "Demo"
+    with c2:
+        st.segmented_control("Data", list(MODE_LABELS), key="mode_label", label_visibility="collapsed")
+    label = st.session_state.mode_label or st.session_state.get("last_mode_label", "Demo")
+    st.session_state.last_mode_label = label
+    m = MODE_LABELS[label]
+    path = config.db_path(m)
+
+    if m == "demo":
+        st.caption(":orange[**Demo**: synthetic data generated for development, not real Indian Railways data.]")
+        ensure_demo_data(path)
+    else:
+        st.caption(":green[**Live**: real running data from RapidAPI (crowd-sourced, may be inaccurate).]")
+
     # Read what the page needs, then release the file so the poller can write.
-    with session() as con:
+    with session(path) as con:
         trains = con.execute("SELECT train_no, name, source FROM trains ORDER BY train_no").df()
-        page = _page_data(con, trains)
-    _render(trains, page)
+        page = _page_data(con, trains, m)
+
+    if m == "live":
+        live_panel(path, has_trains=not trains.empty)
+    if trains.empty:
+        if m == "live" and os.environ.get("RAPIDAPI_KEY"):
+            st.info("No trains tracked yet. Add one above.")
+        return
+    _render(trains, page, m, path)
 
 
-def _page_data(con, trains) -> dict:
+def _page_data(con, trains, m: str) -> dict:
     if trains.empty:
         return {}
-    no = st.session_state.get("train_no")
+    key = f"train_no_{m}"
+    no = st.session_state.get(key)
     if no not in set(trains.train_no):
         no = "12951" if "12951" in set(trains.train_no) else trains.train_no[0]
-        st.session_state.train_no = no
+        st.session_state[key] = no
     return {"summary": train_summary(con, no, last_n=10), "stations": station_delays(con, no)}
 
 
-def _render(trains, page) -> None:
-    if trains.empty:
-        st.title("🚆 Train Delay Agent")
-        if config.is_live():
-            st.info("Live mode: no trains tracked yet. Start the poller, e.g. "
-                    "`python -m ingest.collect --trains 12951 --interval 3600`.")
-        else:
-            st.error("Demo database is empty. Run `python -m db.seed` first.")
-        return
-
-    st.session_state.setdefault("history", [])
+def _render(trains, page, m: str, path: str) -> None:
+    hist_key = f"history_{m}"
+    st.session_state.setdefault(hist_key, [])
+    history = st.session_state[hist_key]
     labels = {r.train_no: f"{r.train_no} {r.name}" for r in trains.itertuples()}
-    options = list(labels)
+    train_key = f"train_no_{m}"
 
-    st.title("🚆 Train Delay Agent")
     # Picker lives in the main area (the sidebar is hidden on phones).
-    st.selectbox("Train", options, key="train_no", format_func=labels.get, label_visibility="collapsed")
-
-    train_no = st.session_state.train_no
+    st.selectbox("Train", list(labels), key=train_key, format_func=labels.get, label_visibility="collapsed")
+    train_no = st.session_state[train_key]
     synthetic = trains.set_index("train_no").loc[train_no, "source"] == "synthetic"
     summary = page["summary"]
     text, colour = badge(summary, synthetic)
     st.markdown(f":{colour}-background[{text}]")
-    note = f"Late = more than {LATE_THRESHOLD} min after schedule at the destination."
-    if config.is_live():
-        note = ":green[**Live mode**: real running data from RapidAPI (crowd-sourced, may be inaccurate).] " + note
-    else:
-        note = (":orange[**Demo mode**: synthetic data generated for development, not real Indian Railways data.] "
-                + note)
-    st.caption(note)
+    st.caption(f"Late = more than {LATE_THRESHOLD} min after schedule at the destination.")
 
     # Columns sit side by side on desktop and stack (chat first) on phones.
     chat_col, chart_col = st.columns([3, 2], gap="medium")
@@ -133,7 +230,7 @@ def _render(trains, page) -> None:
         with st.expander("Delay by station", expanded=True):
             df = page["stations"]
             if summary["runs"] < 5:
-                st.info("Not enough history to chart.")
+                st.info(f"Not enough history to chart ({summary['runs']} completed run(s), need 5).")
             else:
                 cf = chart_frame(df)
                 bars = alt.Chart(cf, height=260).mark_bar().encode(
@@ -144,26 +241,27 @@ def _render(trains, page) -> None:
                 st.caption(f"Average arrival delay at each stop, in route order (n={int(df['runs'].max())} runs).")
 
     with chat_col:
-        for role, msg in st.session_state.history:
+        for role, msg in history:
             st.chat_message(role).write(msg)
-        if not st.session_state.history:
-            st.caption("Try: *What is the current status of train 12951?* · *How often is it delayed?* · "
+        if not history:
+            st.caption(f"Try: *What is the current status of train {train_no}?* · *How often is it delayed?* · "
                        "*Which stations are delayed most often?* · *Is it worse on certain days?*")
+        if not os.environ.get("GEMINI_API_KEY"):
+            st.write("Add a Gemini API key to enable chat. Stats and chart work without it.")
+            key_form("GEMINI_API_KEY", "Gemini API key", "From Google AI Studio.")
+            return
 
-    if not os.environ.get("GEMINI_API_KEY"):
-        st.info("Set GEMINI_API_KEY in .env to enable chat. Stats and chart work without it.")
-        return
     # Top-level chat_input is pinned to the bottom of the screen, which is what phones need.
     if q := st.chat_input("Ask about a train"):
         with chat_col:
             st.chat_message("user").write(q)
-            agent = get_agent()
+            agent = get_agent(m, path)
             with st.spinner("Checking..."):
                 try:
                     answer = agent.ask(q)
                 except Exception as e:
                     answer = f"Sorry, the language model call failed: {type(e).__name__}: {e}"
-        st.session_state.history += [("user", q), ("assistant", answer)]
+        history += [("user", q), ("assistant", answer)]
         if (no := last_train_from_tools(agent.tool_log)) and no in labels and no != train_no:
             st.session_state.pending_train = no
         st.rerun()
@@ -172,7 +270,9 @@ def _render(trains, page) -> None:
 def _apply_pending_train() -> None:
     # A widget-bound key can only be changed before the widget is created.
     if no := st.session_state.pop("pending_train", None):
-        st.session_state.train_no = no
+        m = MODE_LABELS.get(st.session_state.get("mode_label") or st.session_state.get("last_mode_label", "Demo"),
+                            "demo")
+        st.session_state[f"train_no_{m}"] = no
 
 
 if __name__ == "__main__" or st.runtime.exists():
