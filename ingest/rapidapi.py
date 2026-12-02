@@ -3,10 +3,9 @@
 Endpoint: GET /api/v1/liveTrainStatus?trainNo=<no>&startDay=<days ago, 0 = today>
 Auth:     X-RapidAPI-Key / X-RapidAPI-Host headers, key from RAPIDAPI_KEY in .env.
 
-NOTE: the response parsing follows this API's published example and has not
-been checked against a live response from this project. parse_response() is
-deliberately tolerant and raises ProviderError rather than guessing when a
-field it needs is missing. Check it with a real key before relying on it.
+Parsing was checked against real responses (trimmed copies are in
+tests/fixtures/). parse_response() raises ProviderError rather than guessing
+when a field it needs is missing.
 """
 from __future__ import annotations
 
@@ -79,44 +78,55 @@ def parse_response(body: dict[str, Any], train_no: str, fetched_at: datetime, so
     except ValueError:
         raise ProviderError(f"unrecognised train_start_date {start_s!r}") from None
 
+    message = _first(data, "new_message", "title")
     prev = data.get("previous_stations") or []
     upcoming = data.get("upcoming_stations") or []
-    sched_clock, act_clock = _Clock(start), _Clock(start)
+    base = datetime.combine(start, datetime.min.time())
+    act_clock = _Clock(start)
     stations: list[StationStatus] = []
     for reached, rows in ((True, prev), (False, upcoming)):
         for row in rows:
             code = _first(row, "station_code", "stationCode")
             sta = _hhmm(_first(row, "sta", "std"))
             if not code or sta is None:
-                continue  # non-stopping points / malformed rows
-            day = _to_int(_first(row, "a_day", "day"))
-            sched = sched_clock.at(sta, None if day is None else day - 1 if day >= 1 else day)
-            delay = _to_int(_first(row, "arrival_delay", "delay")) if reached else None
-            actual = None
+                continue  # placeholder / malformed rows
+            # a_day = days after the start date (0 = start day)
+            day = _to_int(row.get("a_day")) or 0
+            sched = base + timedelta(days=day, hours=sta[0], minutes=sta[1])
+            delay = actual = None
             if reached:
-                eta = _hhmm(_first(row, "eta", "ata"))
-                if eta is not None:
-                    actual = act_clock.at(eta)
-                elif delay is not None:
+                delay = _to_int(row.get("arrival_delay"))
+                if delay is not None:
                     actual = sched + timedelta(minutes=delay)
-                if delay is None and actual is not None:
+                elif (eta := _hhmm(_first(row, "eta", "ata"))) is not None:
+                    actual = act_clock.at(eta)
                     delay = int((actual - sched).total_seconds() // 60)
             stations.append(StationStatus(code, len(stations) + 1, sched, actual, delay))
 
+    fetched_source = dict(fetched_at=fetched_at, source=source, synthetic=False)
     if not stations:
+        if message or data.get("at_src"):
+            # Run exists but hasn't started: not an error, just nothing to report yet.
+            return LiveStatus(train_no=str(_first(data, "train_number", default=train_no)),
+                              run_date=start.isoformat(), last_station_code=None, delay_min=None,
+                              stations=[], message=message or "Train hasn't started yet.", **fetched_source)
         raise ProviderError("response contained no stations")
+
     reached = [s for s in stations if s.actual_arr is not None]
     last = reached[-1] if reached else None
-    current_delay = _to_int(_first(data, "delay")) if last is None else last.delay_min
+    # The train may be between stops; the API's own current position and delay are fresher.
+    current_code = _first(data, "current_station_code") or (last.station_code if last else None)
+    current_delay = _to_int(_first(data, "delay"))
+    if current_delay is None and last is not None:
+        current_delay = last.delay_min
     return LiveStatus(
         train_no=str(_first(data, "train_number", default=train_no)),
         run_date=start.isoformat(),
-        last_station_code=_first(data, "current_station_code") or (last.station_code if last else None),
+        last_station_code=current_code,
         delay_min=current_delay,
-        fetched_at=fetched_at,
-        source=source,
-        synthetic=False,
         stations=stations,
+        message=message,
+        **fetched_source,
     )
 
 
@@ -147,14 +157,27 @@ class RapidApiIrctcProvider(LiveStatusProvider):
         except json.JSONDecodeError:
             raise ProviderError("response was not JSON") from None
 
-    def get_status(self, train_no: str, run_date: str | None = None) -> LiveStatus:
-        start_day = 0
-        if run_date:
-            start_day = max(0, (date.today() - date.fromisoformat(run_date)).days)
+    def _status_for(self, train_no: str, start_day: int) -> tuple[LiveStatus, dict]:
         body = self._fetch(train_no, start_day)
         data = body.get("data") if isinstance(body, dict) else None
-        self.last_meta = {"train_name": _first(data, "train_name")} if isinstance(data, dict) else {}
-        return parse_response(body, train_no, datetime.now().replace(microsecond=0), self.name)
+        data = data if isinstance(data, dict) else {}
+        self.last_meta = {"train_name": _first(data, "train_name")}
+        return parse_response(body, train_no, datetime.now().replace(microsecond=0), self.name), data
+
+    def get_status(self, train_no: str, run_date: str | None = None) -> LiveStatus:
+        if run_date:
+            return self._status_for(train_no, max(0, (date.today() - date.fromisoformat(run_date)).days))[0]
+        today, _ = self._status_for(train_no, 0)
+        if today.stations:
+            return today
+        # Today's run hasn't started; yesterday's may still be on the way.
+        try:
+            prev, data = self._status_for(train_no, 1)
+        except ProviderError:
+            return today
+        if prev.stations and not data.get("at_dstn"):
+            return prev
+        return today
 
 
 def get_provider() -> LiveStatusProvider:

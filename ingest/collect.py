@@ -64,6 +64,9 @@ def store_statuses(con: duckdb.DuckDBPyConnection, fetched: dict) -> dict[str, i
             out[no] = v
             continue
         s, name = v
+        if not s.stations:  # run not started yet: nothing to store
+            out[no] = 0
+            continue
         try:
             _ensure_train(con, s, name)
             rows = rows_from_status(s)

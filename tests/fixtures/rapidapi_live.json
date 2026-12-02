@@ -1,21 +1,119 @@
 {
-  "status": true,
-  "message": "Success",
-  "data": {
-    "train_number": "12951",
-    "train_name": "MUMBAI RAJDHANI",
-    "train_start_date": "2026-01-10",
-    "current_station_code": "RTM",
-    "delay": 25,
-    "previous_stations": [
-      {"station_code": "MMCT", "station_name": "MUMBAI CENTRAL", "sta": "17:00", "eta": "17:00", "arrival_delay": 0, "a_day": 1},
-      {"station_code": "BRC", "station_name": "VADODARA JN", "sta": "21:30", "eta": "21:45", "arrival_delay": 15, "a_day": 1},
-      {"station_code": "XYZ", "station_name": "NON STOP", "sta": "", "eta": ""},
-      {"station_code": "RTM", "station_name": "RATLAM JN", "sta": "23:50", "eta": "00:15", "arrival_delay": 25, "a_day": 1}
-    ],
-    "upcoming_stations": [
-      {"station_code": "KOTA", "station_name": "KOTA JN", "sta": "03:15", "eta": "03:40", "a_day": 2},
-      {"station_code": "NDLS", "station_name": "NEW DELHI", "sta": "08:32", "eta": "08:55", "a_day": 2}
-    ]
-  }
+ "status": true,
+ "message": "Success",
+ "data": {
+  "train_number": "12951",
+  "train_name": "Mumbai Central - New Delhi Rajdhani Express",
+  "train_start_date": "2026-12-02",
+  "at_src": false,
+  "at_dstn": false,
+  "source": "MMCT",
+  "destination": "NDLS",
+  "current_station_code": "RMA",
+  "current_station_name": "RAMGANJ MANDI~",
+  "delay": 2,
+  "status_as_of": "As of few seconds ago",
+  "upcoming_stations": [
+   {
+    "si_no": 0,
+    "station_code": "",
+    "station_name": "",
+    "sta": "",
+    "eta": "",
+    "etd": "",
+    "a_day": 0,
+    "arrival_delay": 0
+   },
+   {
+    "si_no": 164,
+    "station_code": "KOTA",
+    "station_name": "KOTA JN",
+    "sta": "03:15",
+    "std": "03:20",
+    "eta": "03:15",
+    "etd": "03:20",
+    "a_day": 1,
+    "arrival_delay": 0
+   },
+   {
+    "si_no": 237,
+    "station_code": "NDLS",
+    "station_name": "NEW DELHI",
+    "sta": "08:32",
+    "std": "08:32",
+    "eta": "08:32",
+    "etd": "08:32",
+    "a_day": 1,
+    "arrival_delay": 0
+   }
+  ],
+  "previous_stations": [
+   {
+    "si_no": 1,
+    "station_code": "MMCT",
+    "station_name": "MUMBAI CENTRAL",
+    "sta": "17:00",
+    "std": "17:00",
+    "eta": "17:01",
+    "etd": "17:01",
+    "a_day": 0,
+    "arrival_delay": 1
+   },
+   {
+    "si_no": 20,
+    "station_code": "BVI",
+    "station_name": "BORIVALI",
+    "sta": "17:20",
+    "std": "17:22",
+    "eta": "17:32",
+    "etd": "17:34",
+    "a_day": 0,
+    "arrival_delay": 12
+   },
+   {
+    "si_no": 63,
+    "station_code": "ST",
+    "station_name": "SURAT",
+    "sta": "19:43",
+    "std": "19:48",
+    "eta": "19:51",
+    "etd": "19:56",
+    "a_day": 0,
+    "arrival_delay": 8
+   },
+   {
+    "si_no": 88,
+    "station_code": "BRC",
+    "station_name": "VADODARA JN",
+    "sta": "21:06",
+    "std": "21:16",
+    "eta": "21:17",
+    "etd": "21:31",
+    "a_day": 0,
+    "arrival_delay": 11
+   },
+   {
+    "si_no": 129,
+    "station_code": "RTM",
+    "station_name": "RATLAM JN",
+    "sta": "00:25",
+    "std": "00:28",
+    "eta": "00:37",
+    "etd": "00:48",
+    "a_day": 1,
+    "arrival_delay": 12
+   },
+   {
+    "si_no": 135,
+    "station_code": "NAD",
+    "station_name": "NAGDA JN",
+    "sta": "01:08",
+    "std": "01:10",
+    "eta": "01:08",
+    "etd": "01:10",
+    "a_day": 1,
+    "arrival_delay": 0
+   }
+  ]
+ }
 }

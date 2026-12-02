@@ -34,6 +34,7 @@ class LiveStatus:
     source: str
     synthetic: bool
     stations: list[StationStatus] = field(default_factory=list)
+    message: str | None = None          # provider's note, e.g. "Train hasn't started yet"
 
     def to_dict(self) -> dict:
         return asdict(self)

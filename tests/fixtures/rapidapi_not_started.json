@@ -1,0 +1,15 @@
+{
+ "status": true,
+ "message": "Success",
+ "data": {
+  "train_number": "12951",
+  "train_name": "Mumbai Central - New Delhi Rajdhani Express",
+  "train_start_date": "2026-12-03",
+  "at_src": true,
+  "at_dstn": false,
+  "source": "MMCT",
+  "destination": "NDLS",
+  "title": "Train starts at 17:00",
+  "new_message": "Train hasn't started yet. But all looks good."
+ }
+}

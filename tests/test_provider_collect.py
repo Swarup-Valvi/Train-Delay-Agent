@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from db import connect
+from db import connect, one
 from db.seed import generate
 from ingest import rapidapi
 from ingest.collect import poll_once, rows_from_status
@@ -17,15 +17,25 @@ FIX = json.loads((Path(__file__).parent / "fixtures" / "rapidapi_live.json").rea
 NOW = datetime(2026, 1, 11, 0, 30)
 
 
-def test_parse_fixture():
+def test_parse_real_response():
     s = parse_response(FIX, "12951", NOW, "rapidapi-irctc")
-    assert [st.station_code for st in s.stations] == ["MMCT", "BRC", "RTM", "KOTA", "NDLS"]
-    assert not s.synthetic and s.last_station_code == "RTM" and s.delay_min == 25
-    rtm = s.stations[2]
-    assert rtm.sched_arr == datetime(2026, 1, 10, 23, 50)
-    assert rtm.actual_arr == datetime(2026, 1, 11, 0, 15)  # rolled past midnight
-    assert rtm.delay_min == 25
-    assert s.stations[3].sched_arr == datetime(2026, 1, 11, 3, 15) and s.stations[3].actual_arr is None
+    assert [st.station_code for st in s.stations] == ["MMCT", "BVI", "ST", "BRC", "RTM", "NAD", "KOTA", "NDLS"]
+    assert not s.synthetic and s.run_date == "2026-12-02"
+    # between stops: API's current position and delay are used
+    assert s.last_station_code == "RMA" and s.delay_min == 2
+    rtm = s.stations[4]
+    assert rtm.sched_arr == datetime(2026, 12, 3, 0, 25)   # a_day=1 -> next day
+    assert rtm.actual_arr == datetime(2026, 12, 3, 0, 37) and rtm.delay_min == 12
+    assert s.stations[0].delay_min == 1 and s.stations[1].delay_min == 12
+    kota = s.stations[6]
+    assert kota.sched_arr == datetime(2026, 12, 3, 3, 15) and kota.actual_arr is None
+
+
+def test_parse_not_started():
+    body = json.loads((Path(__file__).parent / "fixtures" / "rapidapi_not_started.json").read_text())
+    s = parse_response(body, "12951", NOW, "rapidapi-irctc")
+    assert s.stations == [] and s.last_station_code is None and s.delay_min is None
+    assert "hasn't started" in s.message
 
 
 def test_parse_errors():
@@ -33,6 +43,8 @@ def test_parse_errors():
         parse_response({"status": False, "message": "Invalid train"}, "1", NOW, "x")
     with pytest.raises(ProviderError):
         parse_response({"status": True, "data": {"train_start_date": "2026-01-10"}}, "1", NOW, "x")
+    with pytest.raises(ProviderError):
+        parse_response({"status": True, "data": {"train_start_date": "garbage"}}, "1", NOW, "x")
     with pytest.raises(ProviderError):
         parse_response({"status": True}, "1", NOW, "x")
 
@@ -64,7 +76,7 @@ def test_fetch_sends_headers(monkeypatch):
     p = RapidApiIrctcProvider(api_key="k")
     s = p.get_status("12951")
     assert "trainNo=12951" in seen["url"] and seen["key"] == "k"
-    assert s.source == "rapidapi-irctc" and p.last_meta["train_name"] == "MUMBAI RAJDHANI"
+    assert s.source == "rapidapi-irctc" and p.last_meta["train_name"].startswith("Mumbai Central")
 
 
 def test_get_provider_choice(monkeypatch):
@@ -93,31 +105,38 @@ class FixtureProvider(MockProvider):
 
 def test_rows_only_for_reached_stations():
     rows = rows_from_status(parse_response(FIX, "12951", NOW, "rapidapi-irctc"))
-    assert [r[2] for r in rows] == ["MMCT", "BRC", "RTM"]
+    assert [r[2] for r in rows] == ["MMCT", "BVI", "ST", "BRC", "RTM", "NAD"]
     assert all(r[8] == "rapidapi-irctc" for r in rows)
 
 
 def test_poll_inserts_new_train_and_later_poll_updates():
     con = connect(":memory:")
     res = poll_once(con, FixtureProvider(FIX), ["12951"])
-    assert res == {"12951": 3}
-    assert con.execute("SELECT name, origin, destination, source FROM trains").fetchone() == \
+    assert res == {"12951": 6}
+    assert one(con, "SELECT name, origin, destination, source FROM trains") == \
         ("MUMBAI RAJDHANI", "MMCT", "NDLS", "rapidapi-irctc")
 
     later = json.loads(json.dumps(FIX))
-    kota = later["data"]["upcoming_stations"].pop(0)
-    kota.update(eta="03:50", arrival_delay=35)
+    kota = next(st for st in later["data"]["upcoming_stations"] if st["station_code"] == "KOTA")
+    later["data"]["upcoming_stations"].remove(kota)
+    kota.update(eta="03:40", arrival_delay=25)
     later["data"]["previous_stations"].append(kota)
-    later["data"]["previous_stations"][3]["arrival_delay"] = 26  # revised value
+    later["data"]["previous_stations"][5]["arrival_delay"] = 3  # NAD revised
     poll_once(con, FixtureProvider(later), ["12951"])
     got = dict(con.execute("SELECT station_code, delay_min FROM observations").fetchall())
-    assert got == {"MMCT": 0, "BRC": 15, "RTM": 26, "KOTA": 35}
+    assert got == {"MMCT": 1, "BVI": 12, "ST": 8, "BRC": 11, "RTM": 12, "NAD": 3, "KOTA": 25}
+
+
+def test_poll_not_started_writes_nothing():
+    con = connect(":memory:")
+    body = json.loads((Path(__file__).parent / "fixtures" / "rapidapi_not_started.json").read_text())
+    assert poll_once(con, FixtureProvider(body), ["12951"]) == {"12951": 0}
 
 
 def test_poll_continues_after_failure():
     con = connect(":memory:")
     res = poll_once(con, FixtureProvider(FIX, fail_for={"11111"}), ["11111", "12951"])
-    assert res["11111"].startswith("error") and res["12951"] == 3
+    assert res["11111"].startswith("error") and res["12951"] == 6
 
 
 def test_mock_rows_labelled_synthetic():
@@ -127,3 +146,21 @@ def test_mock_rows_labelled_synthetic():
     srcs = {r[0] for r in con.execute(
         "SELECT DISTINCT source FROM observations WHERE run_date = '2026-02-01'").fetchall()}
     assert srcs == {"mock (synthetic)"}
+
+
+def test_running_previous_day_used_when_today_not_started(monkeypatch):
+    not_started = json.loads((Path(__file__).parent / "fixtures" / "rapidapi_not_started.json").read_text())
+    days = []
+
+    def fetch(self, train_no, start_day):
+        days.append(start_day)
+        return not_started if start_day == 0 else FIX
+    monkeypatch.setattr(RapidApiIrctcProvider, "_fetch", fetch)
+    s = RapidApiIrctcProvider(api_key="k").get_status("12951")
+    assert days == [0, 1] and s.run_date == "2026-12-02" and s.last_station_code == "RMA"
+
+    arrived = json.loads(json.dumps(FIX)); arrived["data"]["at_dstn"] = True
+    monkeypatch.setattr(RapidApiIrctcProvider, "_fetch",
+                        lambda self, n, d: not_started if d == 0 else arrived)
+    s = RapidApiIrctcProvider(api_key="k").get_status("12951")
+    assert s.stations == [] and "hasn't started" in s.message

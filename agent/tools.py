@@ -28,7 +28,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "name": "get_live_status",
         "description": "Current running status of a train: last station reached and current delay. "
-                       "If the live source fails, returns live_ok=false with the last stored observation and its time.",
+                       "last_station_code is the train's current/last reported position; fetched_at is when the status "
+                       "was fetched (say 'as of <time>'), not an arrival time. If message is set (e.g. not started yet), "
+                       "relay it. If the live source fails, returns live_ok=false with the last stored observation and its time.",
         "input_schema": {
             "type": "object",
             "properties": {"train_no": {"type": "string"}},
