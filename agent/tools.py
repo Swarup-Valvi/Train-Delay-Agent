@@ -8,6 +8,8 @@ from typing import Any, Callable
 
 import duckdb
 
+from db import one
+
 from analytics.queries import MIN_RUNS, day_time_pattern, train_summary, worst_stations
 from ingest.provider import LiveStatusProvider, ProviderError
 
@@ -79,7 +81,7 @@ def _records(df) -> list[dict]:
 
 
 def _is_synthetic(con, train_no: str) -> bool:
-    r = con.execute("SELECT source FROM trains WHERE train_no = ?", [train_no]).fetchone()
+    r = one(con, "SELECT source FROM trains WHERE train_no = ?", [train_no])
     return bool(r) and r[0] == "synthetic"
 
 
@@ -101,7 +103,7 @@ class Tools:
         return json.dumps(result, default=_jsonable)
 
     def _unknown(self, train_no: str) -> dict | None:
-        if not self.con.execute("SELECT 1 FROM trains WHERE train_no = ?", [train_no]).fetchone():
+        if not one(self.con, "SELECT 1 FROM trains WHERE train_no = ?", [train_no]):
             return {"error": f"Train {train_no} not found. Try search_train."}
         return None
 
@@ -133,11 +135,11 @@ class Tools:
             error = str(e)
         except Exception as e:  # any failure of the live source is reported, never hidden
             error = f"{type(e).__name__}: {e}"
-        last = self.con.execute("""
+        last = one(self.con, """
             SELECT run_date, station_code, delay_min, observed_at, source
             FROM observations WHERE train_no = ? AND delay_min IS NOT NULL
             ORDER BY observed_at DESC LIMIT 1
-        """, [train_no]).fetchone()
+        """, [train_no])
         out = {"live_ok": False, "error": f"Live source '{self.provider.name}' failed: {error}",
                "last_observation": None}
         if last:

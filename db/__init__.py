@@ -49,3 +49,10 @@ def upsert_observations(con: duckdb.DuckDBPyConnection, rows: list[tuple]) -> No
         con.execute(UPSERT_OBSERVATION)
     finally:
         con.unregister("_incoming")
+
+
+def one(con: duckdb.DuckDBPyConnection, sql: str, params=None):
+    """First row or None. Reads the whole result so the connection is free for the next query
+    (DuckDB 2.x refuses new work while a result is only partly fetched)."""
+    rows = con.execute(sql, params or []).fetchall()
+    return rows[0] if rows else None

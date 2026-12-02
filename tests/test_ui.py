@@ -46,5 +46,6 @@ def test_app_renders_without_api_key(tmp_path, monkeypatch):
     at = AppTest.from_file("../app/ui.py", default_timeout=30).run()
     assert not at.exception
     md = " ".join(m.value for m in at.markdown)
-    assert "SYNTHETIC DATA" in md and "12951" in md
-    assert any("Synthetic data" in w.value for w in at.warning)
+    assert "SYNTHETIC DATA" in md
+    assert at.selectbox[0].value == "12951"
+    assert any("Synthetic data" in c.value for c in at.caption)

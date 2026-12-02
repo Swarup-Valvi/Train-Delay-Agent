@@ -13,6 +13,8 @@ import os
 from typing import Any
 
 import duckdb
+
+from db import one
 import pandas as pd
 
 LATE_THRESHOLD = int(os.environ.get("LATE_THRESHOLD_MIN", "15"))
@@ -37,13 +39,13 @@ def train_summary(con: duckdb.DuckDBPyConnection, train_no: str,
     """Destination-delay summary over the last `last_n` observed runs (all if None)."""
     thr = _threshold(late_threshold)
     limit = "" if last_n is None else f"LIMIT {int(last_n)}"
-    row = con.execute(f"""
+    row = one(con, f"""
         WITH runs AS ({_FINAL_RUNS} ORDER BY run_date DESC {limit})
         SELECT count(*), count(*) FILTER (WHERE delay_min > $thr),
                avg(delay_min), median(delay_min), max(delay_min),
                min(run_date), max(run_date), string_agg(DISTINCT source, ',')
         FROM runs
-    """, {"train_no": train_no, "thr": thr}).fetchone()
+    """, {"train_no": train_no, "thr": thr})
     runs, late, avg, med, worst, first, last, sources = row
     out = {
         "train_no": train_no,

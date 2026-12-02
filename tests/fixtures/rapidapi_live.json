@@ -1,0 +1,21 @@
+{
+  "status": true,
+  "message": "Success",
+  "data": {
+    "train_number": "12951",
+    "train_name": "MUMBAI RAJDHANI",
+    "train_start_date": "2026-01-10",
+    "current_station_code": "RTM",
+    "delay": 25,
+    "previous_stations": [
+      {"station_code": "MMCT", "station_name": "MUMBAI CENTRAL", "sta": "17:00", "eta": "17:00", "arrival_delay": 0, "a_day": 1},
+      {"station_code": "BRC", "station_name": "VADODARA JN", "sta": "21:30", "eta": "21:45", "arrival_delay": 15, "a_day": 1},
+      {"station_code": "XYZ", "station_name": "NON STOP", "sta": "", "eta": ""},
+      {"station_code": "RTM", "station_name": "RATLAM JN", "sta": "23:50", "eta": "00:15", "arrival_delay": 25, "a_day": 1}
+    ],
+    "upcoming_stations": [
+      {"station_code": "KOTA", "station_name": "KOTA JN", "sta": "03:15", "eta": "03:40", "a_day": 2},
+      {"station_code": "NDLS", "station_name": "NEW DELHI", "sta": "08:32", "eta": "08:55", "a_day": 2}
+    ]
+  }
+}

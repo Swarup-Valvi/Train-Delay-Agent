@@ -1,0 +1,129 @@
+import io
+import json
+import urllib.error
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from db import connect
+from db.seed import generate
+from ingest import rapidapi
+from ingest.collect import poll_once, rows_from_status
+from ingest.provider import MockProvider, ProviderError
+from ingest.rapidapi import RapidApiIrctcProvider, parse_response
+
+FIX = json.loads((Path(__file__).parent / "fixtures" / "rapidapi_live.json").read_text())
+NOW = datetime(2026, 1, 11, 0, 30)
+
+
+def test_parse_fixture():
+    s = parse_response(FIX, "12951", NOW, "rapidapi-irctc")
+    assert [st.station_code for st in s.stations] == ["MMCT", "BRC", "RTM", "KOTA", "NDLS"]
+    assert not s.synthetic and s.last_station_code == "RTM" and s.delay_min == 25
+    rtm = s.stations[2]
+    assert rtm.sched_arr == datetime(2026, 1, 10, 23, 50)
+    assert rtm.actual_arr == datetime(2026, 1, 11, 0, 15)  # rolled past midnight
+    assert rtm.delay_min == 25
+    assert s.stations[3].sched_arr == datetime(2026, 1, 11, 3, 15) and s.stations[3].actual_arr is None
+
+
+def test_parse_errors():
+    with pytest.raises(ProviderError):
+        parse_response({"status": False, "message": "Invalid train"}, "1", NOW, "x")
+    with pytest.raises(ProviderError):
+        parse_response({"status": True, "data": {"train_start_date": "2026-01-10"}}, "1", NOW, "x")
+    with pytest.raises(ProviderError):
+        parse_response({"status": True}, "1", NOW, "x")
+
+
+def test_missing_key_raises():
+    with pytest.raises(ProviderError, match="RAPIDAPI_KEY"):
+        RapidApiIrctcProvider(api_key="").get_status("12951")
+
+
+def test_http_error_becomes_provider_error(monkeypatch):
+    def boom(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many", {}, None)
+    monkeypatch.setattr(rapidapi.urllib.request, "urlopen", boom)
+    with pytest.raises(ProviderError, match="429"):
+        RapidApiIrctcProvider(api_key="k").get_status("12951")
+
+
+def test_fetch_sends_headers(monkeypatch):
+    seen = {}
+
+    class R(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    def fake(req, timeout):
+        seen["url"], seen["key"] = req.full_url, req.get_header("X-rapidapi-key")
+        return R(json.dumps(FIX).encode())
+    monkeypatch.setattr(rapidapi.urllib.request, "urlopen", fake)
+    p = RapidApiIrctcProvider(api_key="k")
+    s = p.get_status("12951")
+    assert "trainNo=12951" in seen["url"] and seen["key"] == "k"
+    assert s.source == "rapidapi-irctc" and p.last_meta["train_name"] == "MUMBAI RAJDHANI"
+
+
+def test_get_provider_choice(monkeypatch):
+    monkeypatch.delenv("LIVE_PROVIDER", raising=False)
+    monkeypatch.delenv("RAPIDAPI_KEY", raising=False)
+    assert rapidapi.get_provider().name == "mock"
+    monkeypatch.setenv("RAPIDAPI_KEY", "k")
+    assert rapidapi.get_provider().name == "rapidapi-irctc"
+    monkeypatch.setenv("LIVE_PROVIDER", "mock")
+    assert rapidapi.get_provider().name == "mock"
+
+
+# ---- poller --------------------------------------------------------------
+
+class FixtureProvider(MockProvider):
+    name = "rapidapi-irctc"
+
+    def __init__(self, body, fail_for=()):
+        self.body, self.fail_for, self.last_meta = body, set(fail_for), {"train_name": "MUMBAI RAJDHANI"}
+
+    def get_status(self, train_no, run_date=None):
+        if train_no in self.fail_for:
+            raise ProviderError("down")
+        return parse_response(self.body, train_no, NOW, self.name)
+
+
+def test_rows_only_for_reached_stations():
+    rows = rows_from_status(parse_response(FIX, "12951", NOW, "rapidapi-irctc"))
+    assert [r[2] for r in rows] == ["MMCT", "BRC", "RTM"]
+    assert all(r[8] == "rapidapi-irctc" for r in rows)
+
+
+def test_poll_inserts_new_train_and_later_poll_updates():
+    con = connect(":memory:")
+    res = poll_once(con, FixtureProvider(FIX), ["12951"])
+    assert res == {"12951": 3}
+    assert con.execute("SELECT name, origin, destination, source FROM trains").fetchone() == \
+        ("MUMBAI RAJDHANI", "MMCT", "NDLS", "rapidapi-irctc")
+
+    later = json.loads(json.dumps(FIX))
+    kota = later["data"]["upcoming_stations"].pop(0)
+    kota.update(eta="03:50", arrival_delay=35)
+    later["data"]["previous_stations"].append(kota)
+    later["data"]["previous_stations"][3]["arrival_delay"] = 26  # revised value
+    poll_once(con, FixtureProvider(later), ["12951"])
+    got = dict(con.execute("SELECT station_code, delay_min FROM observations").fetchall())
+    assert got == {"MMCT": 0, "BRC": 15, "RTM": 26, "KOTA": 35}
+
+
+def test_poll_continues_after_failure():
+    con = connect(":memory:")
+    res = poll_once(con, FixtureProvider(FIX, fail_for={"11111"}), ["11111", "12951"])
+    assert res["11111"].startswith("error") and res["12951"] == 3
+
+
+def test_mock_rows_labelled_synthetic():
+    con = connect(":memory:")
+    generate(con, seed=1, end=date(2026, 1, 31))
+    poll_once(con, MockProvider(now=datetime(2026, 2, 1, 12)), ["12951"])
+    srcs = {r[0] for r in con.execute(
+        "SELECT DISTINCT source FROM observations WHERE run_date = '2026-02-01'").fetchall()}
+    assert srcs == {"mock (synthetic)"}

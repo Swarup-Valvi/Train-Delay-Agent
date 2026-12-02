@@ -13,7 +13,7 @@ import argparse
 import random
 from datetime import date, datetime, timedelta
 
-from db import connect, upsert_observations
+from db import one, connect, upsert_observations
 
 SOURCE = "synthetic"
 
@@ -100,7 +100,7 @@ def main() -> None:
     args = ap.parse_args()
     con = connect(args.db)
     generate(con, seed=args.seed)
-    n = con.execute("SELECT count(*) FROM observations WHERE source='synthetic'").fetchone()[0]
+    n = one(con, "SELECT count(*) FROM observations WHERE source='synthetic'")[0]
     print(f"Seeded {n} synthetic observations")
 
 
