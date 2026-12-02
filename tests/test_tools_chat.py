@@ -82,63 +82,58 @@ def test_unknown_train(tools):
     assert "error" in call(tools, "get_delay_summary", train_no="00000", last_n=None)
 
 
-# ---- chat loop with a fake Claude client --------------------------------
+# ---- chat loop with a fake Gemini client --------------------------------
 
-def _text(t):
-    return NS(type="text", text=t)
+def _resp(calls=None, text=None):
+    parts = [NS(text=text)] if text else []
+    return NS(candidates=[NS(content=NS(role="model", parts=parts))],
+              function_calls=calls, text=text)
 
 
-def _tool(id_, name, inp):
-    return NS(type="tool_use", id=id_, name=name, input=inp)
+def _call(id_, name, args):
+    return NS(id=id_, name=name, args=args)
 
 
 class FakeClient:
     def __init__(self, script):
         self.script = list(script)
         self.calls = []
-        self.beta = NS(messages=NS(create=self._create))
+        self.models = NS(generate_content=self._gen)
 
-    def _create(self, **kw):
-        self.calls.append({**kw, "messages": list(kw["messages"])})
+    def _gen(self, model, contents, config):
+        self.calls.append({"model": model, "contents": list(contents)})
         return self.script.pop(0)
 
 
 def test_chat_loop_runs_tools_and_returns_text(tools):
     fake = FakeClient([
-        NS(stop_reason="tool_use", content=[_tool("t1", "search_train", {"query": "mumbai rajdhani"}),
-                                            _tool("t2", "get_live_status", {"train_no": "12951"})]),
-        NS(stop_reason="end_turn", content=[_text("It is running (synthetic data).")]),
+        _resp(calls=[_call("t1", "search_train", {"query": "mumbai rajdhani"}),
+                     _call("t2", "get_live_status", {"train_no": "12951"})]),
+        _resp(text="It is running (synthetic data)."),
     ])
-    agent = ChatAgent(tools, client=fake)
+    agent = ChatAgent(tools, client=fake, model="m")
     assert agent.ask("status of mumbai rajdhani?") == "It is running (synthetic data)."
-    # both tool results returned in ONE user message
-    results = fake.calls[1]["messages"][-1]
-    assert results["role"] == "user" and [r["tool_use_id"] for r in results["content"]] == ["t1", "t2"]
+    results = fake.calls[1]["contents"][-1]
+    assert results.role == "user"
+    assert [p.function_response.id for p in results.parts] == ["t1", "t2"]
     assert [t["name"] for t in agent.tool_log] == ["search_train", "get_live_status"]
-    assert fake.calls[0]["model"] == "claude-opus-5-5"
 
 
 def test_chat_tool_error_is_reported_not_raised(tools):
-    fake = FakeClient([
-        NS(stop_reason="tool_use", content=[_tool("t1", "no_such_tool", {})]),
-        NS(stop_reason="end_turn", content=[_text("ok")]),
-    ])
-    assert ChatAgent(tools, client=fake).ask("x") == "ok"
-    res = fake.calls[1]["messages"][-1]["content"][0]
-    assert res["is_error"] is True
+    fake = FakeClient([_resp(calls=[_call("t1", "no_such_tool", {})]), _resp(text="ok")])
+    assert ChatAgent(tools, client=fake, model="m").ask("x") == "ok"
+    res = fake.calls[1]["contents"][-1].parts[0].function_response
+    assert "error" in res.response
 
 
 def test_chat_keeps_history_for_followups(tools):
-    fake = FakeClient([
-        NS(stop_reason="end_turn", content=[_text("a")]),
-        NS(stop_reason="end_turn", content=[_text("b")]),
-    ])
-    agent = ChatAgent(tools, client=fake)
+    fake = FakeClient([_resp(text="a"), _resp(text="b")])
+    agent = ChatAgent(tools, client=fake, model="m")
     agent.ask("first")
     agent.ask("second")
-    assert len(fake.calls[1]["messages"]) == 3
+    assert len(fake.calls[1]["contents"]) == 3
 
 
-def test_chat_refusal(tools):
-    fake = FakeClient([NS(stop_reason="refusal", content=[])])
-    assert "can't" in ChatAgent(tools, client=fake).ask("x")
+def test_chat_blocked_response(tools):
+    fake = FakeClient([NS(candidates=[], function_calls=None, text=None)])
+    assert "couldn't" in ChatAgent(tools, client=fake, model="m").ask("x")

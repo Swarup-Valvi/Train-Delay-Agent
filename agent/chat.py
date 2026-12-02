@@ -1,18 +1,21 @@
-"""Tool-calling chat loop on the Claude Messages API.
+"""Tool-calling chat loop on Google Gemini.
 
 The model phrases answers; all numbers come from tools (SQL / provider).
 Usage:  python -m agent.chat          (interactive REPL)
+Needs GEMINI_API_KEY (and optionally GEMINI_MODEL) in .env.
 """
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
-import anthropic
+from google import genai
+from google.genai import types
 
 from agent.tools import TOOL_SCHEMAS, Tools
 
-MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MAX_TOOL_ROUNDS = 8
 
 SYSTEM_PROMPT = """You answer questions about Indian Railways train delays using the tools provided.
@@ -23,60 +26,59 @@ Rules:
 - If a tool says enough_history is false, say there is not enough history yet and give the run count; don't give percentages.
 - If any result has synthetic=true or source "synthetic"/"mock", say clearly the data is synthetic (not real Indian Railways data).
 - If get_live_status returns live_ok=false, say the live source failed and give the last observation with its time and station.
-- Don't claim causes for delays (weather, congestion, etc.) — the data contains no cause information.
+- Don't claim causes for delays (weather, congestion, etc.); the data contains no cause information.
 - If the user names a train rather than a number, use search_train first. If several match, ask which one.
 - Follow-up questions ("how often is it delayed?") refer to the train discussed most recently.
 - Keep answers short and concrete."""
 
 
+def _declarations() -> list[types.FunctionDeclaration]:
+    return [types.FunctionDeclaration(name=t["name"], description=t["description"],
+                                      parameters_json_schema=t["input_schema"]) for t in TOOL_SCHEMAS]
+
+
 class ChatAgent:
-    def __init__(self, tools: Tools, client: Any | None = None, model: str = MODEL,
+    def __init__(self, tools: Tools, client: Any | None = None, model: str | None = None,
                  late_threshold: int | None = None):
         from analytics.queries import LATE_THRESHOLD
         self.tools = tools
-        self.client = client or anthropic.Anthropic()
-        self.model = model
-        self.system = SYSTEM_PROMPT.format(thr=late_threshold or LATE_THRESHOLD)
-        self.messages: list[dict[str, Any]] = []
-        self.tool_log: list[dict[str, Any]] = []  # (name, input, result) of the last turn, for the UI
-
-    def _create(self):
-        return self.client.beta.messages.create(
-            model=self.model,
-            max_tokens=16000,
-            system=self.system,
-            tools=TOOL_SCHEMAS,
-            messages=self.messages,
-            output_config={"effort": "low"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+        self.client = client or genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        self.model = model or os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
+        self.config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT.format(thr=late_threshold or LATE_THRESHOLD),
+            tools=[types.Tool(function_declarations=_declarations())],
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
+        self.contents: list[types.Content] = []
+        self.tool_log: list[dict[str, Any]] = []  # tool calls of the last turn, for the UI
 
     def ask(self, user_text: str) -> str:
-        self.messages.append({"role": "user", "content": user_text})
+        self.contents.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
         self.tool_log = []
         for _ in range(MAX_TOOL_ROUNDS):
-            resp = self._create()
-            # Keep full content (incl. thinking blocks) for the next request.
-            self.messages.append({"role": "assistant", "content": resp.content})
+            resp = self.client.models.generate_content(model=self.model, contents=self.contents, config=self.config)
+            if not resp.candidates or resp.candidates[0].content is None:
+                return "Sorry, I couldn't answer that request."
+            # Keep the model's full content (incl. thought signatures) for the next request.
+            self.contents.append(resp.candidates[0].content)
 
-            if resp.stop_reason == "refusal":
-                return "Sorry, I can't help with that request."
-            if resp.stop_reason != "tool_use":
-                return "".join(b.text for b in resp.content if b.type == "text").strip()
+            calls = resp.function_calls or []
+            if not calls:
+                return (resp.text or "").strip()
 
-            results = []
-            for block in resp.content:
-                if block.type != "tool_use":
-                    continue
+            parts = []
+            for call in calls:
+                args = dict(call.args or {})
                 try:
-                    out = self.tools.run(block.name, dict(block.input))
-                    results.append({"type": "tool_result", "tool_use_id": block.id, "content": out})
-                    self.tool_log.append({"name": block.name, "input": dict(block.input), "result": json.loads(out)})
+                    out = json.loads(self.tools.run(call.name, args))
+                    self.tool_log.append({"name": call.name, "input": args, "result": out})
+                    payload = {"result": out}
                 except Exception as e:  # report to the model rather than crash
-                    results.append({"type": "tool_result", "tool_use_id": block.id,
-                                    "content": f"Tool error: {type(e).__name__}: {e}", "is_error": True})
-            self.messages.append({"role": "user", "content": results})
+                    payload = {"error": f"Tool error: {type(e).__name__}: {e}"}
+                parts.append(types.Part(function_response=types.FunctionResponse(
+                    id=call.id, name=call.name, response=payload)))
+            # All results of one turn go back in a single message.
+            self.contents.append(types.Content(role="user", parts=parts))
         return "Sorry, I couldn't finish answering that (too many tool calls)."
 
 

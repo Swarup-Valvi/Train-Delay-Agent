@@ -51,7 +51,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "get_worst_stations",
-        "description": "Stations on the train's route that add the most delay on average, with % of runs late there.",
+        "description": "Stations on the train's route that add the most delay on average, with % of runs late there. "
+                       "Present them in the given rank order.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -63,8 +64,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
 ]
-for _t in TOOL_SCHEMAS:
-    _t["strict"] = True
 
 
 def _jsonable(o: Any) -> Any:
@@ -166,5 +165,5 @@ class Tools:
         out = {"train_no": train_no, "runs": runs, "synthetic": _is_synthetic(self.con, train_no),
                "enough_history": runs >= MIN_RUNS}
         if out["enough_history"]:
-            out["stations"] = _records(df)
+            out["stations"] = [{"rank": i, **r} for i, r in enumerate(_records(df), start=1)]
         return out
