@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import duckdb
 
@@ -10,14 +13,37 @@ SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 DEFAULT_DB = os.environ.get("TRAIN_DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "trains.duckdb"))
 
 
-def connect(path: str | None = None) -> duckdb.DuckDBPyConnection:
-    """Open a DuckDB database (":memory:" allowed) and ensure the schema exists."""
-    path = path or DEFAULT_DB
+def connect(path: str | None = None, wait_s: float = 10.0) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB database (":memory:" allowed) and ensure the schema exists.
+
+    DuckDB lets only one process hold the file at a time, so the UI and the
+    poller each open short-lived connections. If the file is locked by the
+    other process, retry for up to `wait_s` seconds.
+    """
+    path = path or os.environ.get("TRAIN_DB_PATH") or DEFAULT_DB
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(path)
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            con = duckdb.connect(path)
+            break
+        except duckdb.IOException as e:
+            if "lock" not in str(e).lower() or time.monotonic() > deadline:
+                raise
+            time.sleep(0.25)
     con.execute(SCHEMA_PATH.read_text())
     return con
+
+
+@contextmanager
+def session(path: str | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Short-lived connection, closed on exit so other processes can get the lock."""
+    con = connect(path)
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 UPSERT_OBSERVATION = """

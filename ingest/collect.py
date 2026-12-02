@@ -16,7 +16,7 @@ from datetime import date, datetime
 
 import duckdb
 
-from db import one, connect, upsert_observations
+from db import one, session, upsert_observations
 from ingest.provider import LiveStatus, LiveStatusProvider
 
 log = logging.getLogger("collect")
@@ -43,23 +43,46 @@ def _ensure_train(con: duckdb.DuckDBPyConnection, s: LiveStatus, name: str | Non
         con.execute("INSERT OR IGNORE INTO stations VALUES (?, ?)", [c, c])
 
 
-def poll_once(con: duckdb.DuckDBPyConnection, provider: LiveStatusProvider,
-              train_nos: list[str] | None = None) -> dict[str, int | str]:
-    """Poll each train once. Returns {train_no: rows written | 'error: ...'}; never raises per train."""
-    if train_nos is None:
-        train_nos = [r[0] for r in con.execute("SELECT train_no FROM trains ORDER BY train_no").fetchall()]
-    out: dict[str, int | str] = {}
+def fetch_statuses(provider: LiveStatusProvider, train_nos: list[str]
+                   ) -> dict[str, tuple[LiveStatus, str | None] | str]:
+    """Call the provider for each train (no database access). Never raises per train."""
+    out: dict[str, tuple[LiveStatus, str | None] | str] = {}
     for no in train_nos:
         try:
             s = provider.get_status(no)
-            _ensure_train(con, s, getattr(provider, "last_meta", {}).get("train_name"))
-            rows = rows_from_status(s)
-            upsert_observations(con, rows)
-            out[no] = len(rows)
+            out[no] = (s, getattr(provider, "last_meta", {}).get("train_name"))
         except Exception as e:
             log.warning("poll %s failed: %s", no, e)
             out[no] = f"error: {e}"
     return out
+
+
+def store_statuses(con: duckdb.DuckDBPyConnection, fetched: dict) -> dict[str, int | str]:
+    out: dict[str, int | str] = {}
+    for no, v in fetched.items():
+        if isinstance(v, str):
+            out[no] = v
+            continue
+        s, name = v
+        try:
+            _ensure_train(con, s, name)
+            rows = rows_from_status(s)
+            upsert_observations(con, rows)
+            out[no] = len(rows)
+        except Exception as e:
+            log.warning("store %s failed: %s", no, e)
+            out[no] = f"error: {e}"
+    return out
+
+
+def all_train_nos(con: duckdb.DuckDBPyConnection) -> list[str]:
+    return [r[0] for r in con.execute("SELECT train_no FROM trains ORDER BY train_no").fetchall()]
+
+
+def poll_once(con: duckdb.DuckDBPyConnection, provider: LiveStatusProvider,
+              train_nos: list[str] | None = None) -> dict[str, int | str]:
+    """Poll each train once. Returns {train_no: rows written | 'error: ...'}; never raises per train."""
+    return store_statuses(con, fetch_statuses(provider, train_nos or all_train_nos(con)))
 
 
 def main() -> None:
@@ -76,11 +99,18 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
-    con = connect(args.db)
     provider = get_provider()
     log.info("provider: %s", provider.name)
     while True:
-        res = poll_once(con, provider, args.trains)
+        # Hold the database only for reads/writes, never during API calls,
+        # so the UI can use it between them.
+        train_nos = args.trains
+        if not train_nos:
+            with session(args.db) as con:
+                train_nos = all_train_nos(con)
+        fetched = fetch_statuses(provider, train_nos)
+        with session(args.db) as con:
+            res = store_statuses(con, fetched)
         ok = sum(v for v in res.values() if isinstance(v, int))
         errs = sum(1 for v in res.values() if isinstance(v, str))
         log.info("%s: %d rows written, %d trains failed", datetime.now().isoformat(timespec="seconds"), ok, errs)

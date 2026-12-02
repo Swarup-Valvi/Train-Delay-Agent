@@ -14,7 +14,7 @@ import streamlit as st  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
 from analytics.queries import LATE_THRESHOLD, station_delays, train_summary  # noqa: E402
-from db import connect  # noqa: E402
+from db import session  # noqa: E402
 from ingest.rapidapi import get_provider  # noqa: E402
 
 load_dotenv(ROOT / ".env")
@@ -52,16 +52,11 @@ def last_train_from_tools(tool_log: list[dict]) -> str | None:
 
 # ---- app ------------------------------------------------------------------
 
-@st.cache_resource
-def get_con():
-    return connect()
-
-
 def get_agent():
     if "agent" not in st.session_state:
         from agent.chat import ChatAgent
         from agent.tools import Tools
-        st.session_state.agent = ChatAgent(Tools(get_con(), get_provider()))
+        st.session_state.agent = ChatAgent(Tools(session, get_provider()))
     return st.session_state.agent
 
 
@@ -84,14 +79,29 @@ def main() -> None:
     st.set_page_config(page_title="Train Delay Agent", page_icon="🚆", layout="wide",
                        initial_sidebar_state="collapsed")
     st.markdown(MOBILE_CSS, unsafe_allow_html=True)
-    con = get_con()
-    trains = con.execute("SELECT train_no, name, source FROM trains ORDER BY train_no").df()
+    # Read what the page needs, then release the file so the poller can write.
+    with session() as con:
+        trains = con.execute("SELECT train_no, name, source FROM trains ORDER BY train_no").df()
+        page = _page_data(con, trains)
+    _render(trains, page)
+
+
+def _page_data(con, trains) -> dict:
+    if trains.empty:
+        return {}
+    no = st.session_state.get("train_no")
+    if no not in set(trains.train_no):
+        no = "12951" if "12951" in set(trains.train_no) else trains.train_no[0]
+        st.session_state.train_no = no
+    return {"summary": train_summary(con, no, last_n=10), "stations": station_delays(con, no)}
+
+
+def _render(trains, page) -> None:
     if trains.empty:
         st.error("Database is empty. Run `python -m db.seed` first.")
         return
 
     st.session_state.setdefault("history", [])
-    st.session_state.setdefault("train_no", "12951" if "12951" in set(trains.train_no) else trains.train_no[0])
     labels = {r.train_no: f"{r.train_no} {r.name}" for r in trains.itertuples()}
     options = list(labels)
 
@@ -101,7 +111,7 @@ def main() -> None:
 
     train_no = st.session_state.train_no
     synthetic = trains.set_index("train_no").loc[train_no, "source"] == "synthetic"
-    summary = train_summary(con, train_no, last_n=10)
+    summary = page["summary"]
     text, colour = badge(summary, synthetic)
     st.markdown(f":{colour}-background[{text}]")
     note = f"Late = more than {LATE_THRESHOLD} min after schedule at the destination."
@@ -113,7 +123,7 @@ def main() -> None:
     chat_col, chart_col = st.columns([3, 2], gap="medium")
     with chart_col:
         with st.expander("Delay by station", expanded=True):
-            df = station_delays(con, train_no)
+            df = page["stations"]
             if summary["runs"] < 5:
                 st.info("Not enough history to chart.")
             else:

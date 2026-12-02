@@ -86,8 +86,11 @@ def _is_synthetic(con, train_no: str) -> bool:
 
 
 class Tools:
-    def __init__(self, con: duckdb.DuckDBPyConnection, provider: LiveStatusProvider):
-        self.con = con
+    def __init__(self, con: duckdb.DuckDBPyConnection | Callable[[], Any], provider: LiveStatusProvider):
+        """`con` is an open connection, or a factory returning a context manager
+        (e.g. db.session) so each tool call opens and releases the database."""
+        self._con_factory = con if callable(con) and not isinstance(con, duckdb.DuckDBPyConnection) else None
+        self.con = None if self._con_factory else con
         self.provider = provider
         self._fns: dict[str, Callable[..., dict]] = {
             "search_train": self.search_train,
@@ -99,8 +102,15 @@ class Tools:
     # ---- dispatch -------------------------------------------------------
     def run(self, name: str, args: dict) -> str:
         """Execute a tool and return JSON text. Raises KeyError for unknown tools."""
-        result = self._fns[name](**args)
-        return json.dumps(result, default=_jsonable)
+        fn = self._fns[name]
+        if self._con_factory is None:
+            return json.dumps(fn(**args), default=_jsonable)
+        with self._con_factory() as con:
+            self.con = con
+            try:
+                return json.dumps(fn(**args), default=_jsonable)
+            finally:
+                self.con = None
 
     def _unknown(self, train_no: str) -> dict | None:
         if not one(self.con, "SELECT 1 FROM trains WHERE train_no = ?", [train_no]):
