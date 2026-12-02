@@ -79,11 +79,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                        "ci95_low-ci95_high), typical_delay (median, p90 = 1 in 10 runs is later than this), trend "
                        "(last 14 days vs previous 30), weekday_effect. Only call a trend or weekday pattern real if its "
                        "significant=true; otherwise say there's no clear pattern. include_live=true uses the current "
-                       "live position (reuses a recent get_live_status result).",
+                       "live position (reuses a recent get_live_status result). If the user states where the train is and how "
+                       "late (e.g. '20 min late at Ratlam'), pass station and delay_min instead and include_live=false.",
         "input_schema": {
             "type": "object",
-            "properties": {"train_no": {"type": "string"}, "include_live": {"type": "boolean"}},
-            "required": ["train_no", "include_live"],
+            "properties": {
+                "train_no": {"type": "string"},
+                "include_live": {"type": "boolean"},
+                "station": {"type": ["string", "null"],
+                            "description": "Stop the user says the train is at (name or code), else null"},
+                "delay_min": {"type": ["integer", "null"],
+                              "description": "Delay the user says it has at that stop, else null"},
+            },
+            "required": ["train_no", "include_live", "station", "delay_min"],
             "additionalProperties": False,
         },
     },
@@ -143,17 +151,27 @@ class Tools:
 
     # ---- tools ----------------------------------------------------------
     def search_train(self, query: str) -> dict:
+        """Exact number, or every word of the query found in the train name or in
+        the full name/code of its origin or destination station."""
         q = query.strip()
-        rows = self.con.execute("""
+        words = [w for w in q.split() if w]
+        conds = " AND ".join(
+            f"(t.name ILIKE '%' || $w{i} || '%' OR o.name ILIKE '%' || $w{i} || '%' OR d.name ILIKE '%' || $w{i} || '%'"
+            # abbreviated names (SHTBDI, RJDHNI): compare without vowels
+            f" OR regexp_replace(lower(t.name), '[aeiou ]', '', 'g') LIKE '%' || "
+            f"regexp_replace(lower($w{i}), '[aeiou ]', '', 'g') || '%'"
+            f" OR t.origin = upper($w{i}) OR t.destination = upper($w{i}))" for i in range(len(words))) or "FALSE"
+        params = {"q": q, **{f"w{i}": w for i, w in enumerate(words)}}
+        rows = self.con.execute(f"""
             SELECT t.train_no, t.name, t.origin, o.name AS origin_name,
                    t.destination, d.name AS destination_name, t.source
             FROM trains t
             LEFT JOIN stations o ON o.station_code = t.origin
             LEFT JOIN stations d ON d.station_code = t.destination
-            WHERE t.train_no = $q OR t.name ILIKE '%' || $q || '%'
+            WHERE t.train_no = $q OR ({conds})
             ORDER BY (t.train_no = $q) DESC, t.train_no
             LIMIT 10
-        """, {"q": q}).df()
+        """, params).df()
         recs = _records(rows)
         for r in recs:
             r["synthetic"] = r.pop("source") == "synthetic"
@@ -227,10 +245,29 @@ class Tools:
         return {"last_station_code": last["station_code"], "delay_min": last["delay_min"],
                 "run_date": status.get("run_date"), "synthetic": status.get("synthetic")}
 
-    def get_insights(self, train_no: str, include_live: bool = False) -> dict:
+    def _station_on_route(self, train_no: str, station: str) -> str | None:
+        """Resolve a stop name or code to a station code on this train's route."""
+        r = one(self.con, """
+            SELECT o.station_code FROM (SELECT DISTINCT station_code, seq FROM observations WHERE train_no = $t) o
+            LEFT JOIN stations s USING (station_code)
+            WHERE o.station_code = upper($q) OR s.name ILIKE $q || '%' OR s.name ILIKE '%' || $q || '%'
+            ORDER BY (o.station_code = upper($q)) DESC, (s.name ILIKE $q || '%') DESC, o.seq
+            LIMIT 1
+        """, {"t": train_no, "q": station.strip()})
+        return r[0] if r else None
+
+    def get_insights(self, train_no: str, include_live: bool = False,
+                     station: str | None = None, delay_min: int | None = None) -> dict:
         if err := self._unknown(train_no):
             return err
-        live = self._live_position(train_no) if include_live else None
+        if station and delay_min is not None:
+            code = self._station_on_route(train_no, station)
+            if code is None:
+                return {"error": f"'{station}' is not a stop on train {train_no}'s route in the data."}
+            live = {"last_station_code": code, "delay_min": int(delay_min), "source": "stated by user"}
+            include_live = True
+        else:
+            live = self._live_position(train_no) if include_live else None
         out = insights(self.con, train_no, live=live)
         out["synthetic"] = _is_synthetic(self.con, train_no)
         if include_live:

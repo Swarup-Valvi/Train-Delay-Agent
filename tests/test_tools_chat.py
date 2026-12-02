@@ -172,3 +172,25 @@ def test_get_insights_tool_with_live_cache(con):
 def test_get_insights_live_failure_still_gives_history(con):
     r = call(Tools(con, MockProvider(fail=True)), "get_insights", train_no="12951", include_live=True)
     assert r["live_used"] is None and "live_note" in r and r["facts"][0]["kind"] == "late_rate"
+
+
+def test_search_by_words_and_station_names(tools):
+    names = {m["train_no"] for m in call(tools, "search_train", query="New Delhi Shatabdi")["matches"]}
+    assert "12001" in names                                   # BPL -> New Delhi
+    names = {m["train_no"] for m in call(tools, "search_train", query="howrah rajdhani")["matches"]}
+    assert {"12301", "12302"} <= names
+
+
+def test_insights_from_user_stated_position(tools):
+    r = call(tools, "get_insights", train_no="12951", include_live=False, station="ratlam", delay_min=20)
+    assert r["live_used"]["last_station_code"] == "RTM" and r["facts"][0]["kind"] == "projection"
+    assert "error" in call(tools, "get_insights", train_no="12951", include_live=False,
+                           station="Chennai", delay_min=5)
+
+
+def test_search_matches_abbreviated_names():
+    c = connect(":memory:")
+    c.execute("INSERT INTO stations VALUES ('NDLS','NEW DELHI'),('RKMP','RANI KAMLAPATI')")
+    c.execute("INSERT INTO trains VALUES ('12002','BHOPAL SHTBDI','NDLS','RKMP','kaggle-etrain')")
+    t = Tools(c, MockProvider())
+    assert [m["train_no"] for m in call(t, "search_train", query="Bhopal Shatabdi")["matches"]] == ["12002"]

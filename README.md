@@ -26,6 +26,12 @@ These come from a full run of the app on 3 Dec 2026, using real Gemini and Rapid
 | ![Track](demo/07-live-track-train.png) **Track & fetch** 12301: 7 real stations stored | ![Rate limit](demo/08-live-refresh-all.png) **Refresh all** after the free RapidAPI quota ran out: a clear HTTP 429 message |
 | ![Fallback](demo/09-live-source-failed.png) **Live source failed**: the chat says so and gives the last stored observation and its time; under 5 runs it says there isn't enough history | |
 
+### Live mode with a year of real history (Kaggle import)
+
+| | |
+|---|---|
+| ![Insights](demo/13-live-real-history-insights.png) **12951 on 365 real runs**: late 21% (95% range 18–26%), median 3 min, 1 in 10 runs over 41 min; no significant trend or weekday pattern | ![Projection](demo/14-live-projection-chat.png) **"20 min late at Ratlam, when will it reach New Delhi?"**: 132 similar past runs, median 2 min late (usually −7 to +60) |
+
 ### On a phone
 
 | | | |
@@ -152,6 +158,8 @@ To import it:
    .venv/bin/python -m ingest.kaggle_import ~/Downloads/archive.zip             # import (or add --trains 12951 12301)
    ```
 
+Tested on the real files: 36.5 million station records for 8,671 trains imported in about a minute, giving a 3.4 GB database. Each insight query takes 0.1–0.2 s.
+
 The import has these safeguards:
 - It checks the column layout before writing anything.
 - It drops delays outside −120 to 1440 minutes as scraping errors.
@@ -210,7 +218,7 @@ tests/                 pytest
 .venv/bin/pytest -q
 ```
 
-The suite has 73 tests:
+The suite has 77 tests:
 - **Analytics:** checked against a small dataset with the expected values worked out by hand.
 - **Tools:** including the fallback when the live source fails.
 - **Chat loop:** run with a fake Gemini client.
@@ -232,7 +240,7 @@ The tests make no network calls.
 - **Synthetic patterns are planted.** The weekend effect and the busy junctions (DDU, CNB, PNBE, NGP, BZA) in demo mode were put there by the generator. They say nothing about real trains.
 - **The time-of-day pattern is weak.** Each train runs to one fixed timetable, so the by-hour breakdown only says something if a schedule changes.
 - **"Worst stations" means delay added at each stop**, not raw delay, which would always be highest near the end of a route.
-- **Kaggle importer not yet run on the real files.** It was built from the dataset's documented layout and tested on a sample in that format. The real columns still need checking with `--inspect`.
+- **Timetables have slack.** Some trains, such as the 12002 Shatabdi, run 15–20 min behind schedule at stops along the way and still arrive almost on time, because the timetable has time to spare before the destination. % late at an intermediate stop can therefore look high. Train-level stats use the destination, as the rules require.
 - **Historical data is scraped.** The Kaggle dataset comes from etrain.info, not from the railway operator, and it ends in Feb 2026, so live polling is what keeps history current.
 - **Small samples give wide ranges.** With little history the confidence ranges are wide and patterns rarely pass their tests. That is deliberate: it stops the bot overstating thin data.
 - **No causes.** The data says how late, never why.

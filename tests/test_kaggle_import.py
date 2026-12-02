@@ -8,13 +8,14 @@ from db import DataMixError, connect, one
 from db.seed import generate
 from ingest.kaggle_import import ImportFormatError, import_history
 
-SCHED = """train_no,station_no,station_name,distance_from_origin,arrival_time,day
-12951,1,MMCT,0,17:00,1
-12951,2,BRC,392,21:06,1
-12951,3,RTM,653,00:25,2
-12951,4,NDLS,1386,08:32,2
-1234,1,AAA,0,10:00,1
-1234,2,BBB,50,11:00,1
+# Real layout: origin has no arrival time, only a departure; times are HH:MM:SS.
+SCHED = """station_no,station_name,distance_from_origin,arrival_day,arrival_time,departure_day,departure_time,train_no
+1,MMCT,0,1,,1,17:00:00,12951
+2,BRC,392,1,21:06:00,1,21:16:00,12951
+3,RTM,653,2,00:25:00,2,00:28:00,12951
+4,NDLS,1386,2,08:32:00,2,,12951
+1,AAA,0,1,,1,10:00:00,01234
+2,BBB,50,1,11:00:00,1,,01234
 """
 DETAILS = "train_no,train_name,type_code\n12951,Mumbai Rajdhani,RAJ\n1234,Local,PASS\n"
 STATIONS = "station_name,station_full_name,station_zone\nMMCT,Mumbai Central,WR\nNDLS,New Delhi,NR\n"
@@ -56,8 +57,24 @@ def test_import_and_analyse(kaggle_zip, tmp_path):
     assert one(con, """SELECT sched_arr, actual_arr FROM observations
                        WHERE train_no='12951' AND station_code='RTM' AND run_date='2025-03-10'""") == \
         (datetime(2025, 3, 11, 0, 25), datetime(2025, 3, 11, 0, 45))
+    # origin falls back to its departure time
+    assert one(con, """SELECT sched_arr FROM observations
+                       WHERE train_no='12951' AND station_code='MMCT' AND run_date='2025-03-10'""") == \
+        (datetime(2025, 3, 10, 17, 0),)
+    # observed_at is when the train got there, not import time
+    assert one(con, """SELECT observed_at FROM observations
+                       WHERE train_no='12951' AND station_code='RTM' AND run_date='2025-03-10'""") == \
+        (datetime(2025, 3, 11, 0, 45),)
     s = train_summary(con, "12951")
     assert (s["runs"], s["late_runs"], s["max_delay_min"]) == (6, 3, 50)
+
+
+def test_import_replaces_code_only_station_names(kaggle_zip, tmp_path):
+    con = connect(":memory:")
+    con.execute("INSERT INTO stations VALUES ('NDLS','NDLS'),('MMCT','Bombay Central (kept)')")
+    import_history(con, kaggle_zip, tmp_path / "work")
+    assert one(con, "SELECT name FROM stations WHERE station_code='NDLS'") == ("New Delhi",)
+    assert one(con, "SELECT name FROM stations WHERE station_code='MMCT'") == ("Bombay Central (kept)",)
 
 
 def test_import_filtered_trains(kaggle_zip, tmp_path):

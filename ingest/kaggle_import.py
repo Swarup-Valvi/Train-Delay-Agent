@@ -76,18 +76,25 @@ def check_columns(con, files: dict[str, Path]) -> dict[str, list[str]]:
     return cols
 
 
-def _arrival_expr(cols: list[str]) -> str:
-    """SQL for the scheduled arrival as minutes after the run's start-day midnight, or NULL.
-
-    Handles a time column ('HH:MM') plus an optional day column (1 = start day)."""
-    t = next((c for c in cols if re.fullmatch(r"(sch(eduled)?_)?arr(ival)?(_time)?", c)), None)
-    d = next((c for c in cols if re.fullmatch(r"(arr(ival)?_)?day", c)), None)
+def _time_expr(cols: list[str], kind: str) -> str | None:
+    """Minutes after the run's start-day midnight for '<kind>_time' (+ '<kind>_day', 1 = start day)."""
+    t = next((c for c in cols if re.fullmatch(rf"(sch(eduled)?_)?{kind}(_time)?", c)), None)
+    d = next((c for c in cols if c == f"{kind}_day"), None)
     if t is None:
-        return "NULL"
+        return None
     hhmm = (f"TRY_CAST(split_part(CAST({t} AS VARCHAR), ':', 1) AS INTEGER) * 60 + "
             f"TRY_CAST(split_part(CAST({t} AS VARCHAR), ':', 2) AS INTEGER)")
     day = f"(COALESCE(TRY_CAST({d} AS INTEGER), 1) - 1) * 1440 + " if d else ""
     return f"({day}{hhmm})"
+
+
+def _arrival_expr(cols: list[str]) -> str:
+    """Scheduled arrival in minutes after start-day midnight; the origin has no
+    arrival, so fall back to its departure time. NULL if neither is known."""
+    parts = [e for e in (_time_expr(cols, "arrival"), _time_expr(cols, "departure")) if e]
+    if not parts:
+        return "NULL"
+    return parts[0] if len(parts) == 1 else f"COALESCE({', '.join(parts)})"
 
 
 def inspect(src: Path, workdir: Path) -> None:
@@ -139,7 +146,8 @@ def import_history(con: duckdb.DuckDBPyConnection, src: Path, workdir: Path,
             INSERT INTO stations
             SELECT DISTINCT upper(trim(station_name)), any_value(station_full_name)
             FROM read_csv_auto('{files["station_full_names.csv"]}') GROUP BY 1
-            ON CONFLICT DO NOTHING
+            ON CONFLICT DO UPDATE SET name = excluded.name
+            WHERE stations.name = stations.station_code   -- replace code-only placeholders
         """)
     con.execute("INSERT INTO stations SELECT DISTINCT station_code, station_code FROM k_sched ON CONFLICT DO NOTHING")
 
@@ -149,7 +157,9 @@ def import_history(con: duckdb.DuckDBPyConnection, src: Path, workdir: Path,
         SELECT k.train_no, k.run_date, k.station_code, k.seq,
                k.run_date + to_minutes(s.arr_min) AS sched_arr,
                k.run_date + to_minutes(s.arr_min + k.delay) AS actual_arr,
-               k.delay, now()::TIMESTAMP, '{SOURCE}'
+               k.delay,
+               -- when it was observed = when the train got there, not import time
+               COALESCE(k.run_date + to_minutes(s.arr_min + k.delay), k.run_date::TIMESTAMP), '{SOURCE}'
         FROM (
             SELECT lpad(CAST(train_no AS VARCHAR), 5, '0') AS train_no,
                    CAST(date AS DATE) AS run_date,
