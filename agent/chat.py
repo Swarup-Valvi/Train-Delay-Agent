@@ -29,6 +29,8 @@ Rules:
 - Don't claim causes for delays (weather, congestion, etc.); the data contains no cause information.
 - If the user names a train rather than a number, use search_train first. If several match, ask which one.
 - Follow-up questions ("how often is it delayed?") refer to the train discussed most recently.
+- Prefer get_insights for anything beyond a single number. Present ranges as ranges ("usually 10-35 min late, 1 in 10 runs over 45 min"), give confidence ranges for percentages when they are wide, and only call a weekday or trend pattern real when significant=true.
+- When a train is running, lead with the projection: "It's X min late at <stop>; on N past runs that were about this late there, it reached <destination> a median of Y min late (usually A-B)."
 - Keep answers short and concrete."""
 
 

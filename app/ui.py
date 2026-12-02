@@ -13,6 +13,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
+from analytics.insights import insights  # noqa: E402
 from analytics.queries import LATE_THRESHOLD, station_delays, train_summary  # noqa: E402
 from db import session  # noqa: E402
 import config  # noqa: E402
@@ -40,6 +41,42 @@ def chart_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Station rows in route order with a label like '3 KOTA'."""
     out = df.copy()
     out["stop"] = out["seq"].astype(str) + " " + out["station_code"]
+    return out
+
+
+def fact_lines(facts: list[dict]) -> list[str]:
+    """Plain-language lines for the insights panel (same facts the chat model gets)."""
+    out = []
+    for f in facts:
+        k = f["kind"]
+        if k == "projection":
+            out.append(f"**Expected at destination:** {f['delay_now_min']} min late at {f['station_code']} now; "
+                       f"{f['similar_runs']} similar past runs arrived a median of {f['dest_median_min']:.0f} min late "
+                       f"(usually {f['dest_p10_min']:.0f}-{f['dest_p90_min']:.0f}).")
+        elif k == "how_unusual_today":
+            out.append(f"**Today vs usual:** {f['delay_min']} min at {f['station_code']} is later than "
+                       f"{f['percentile']:.0f}% of past runs there (n={f['runs']}).")
+        elif k == "late_rate":
+            out.append(f"**Late rate:** {f['pct_late']:.0f}% of {f['runs']} runs "
+                       f"(95% range {f['ci95_low']:.0f}-{f['ci95_high']:.0f}%).")
+        elif k == "typical_delay":
+            out.append(f"**Typical delay:** median {f['median_min']:.0f} min, middle half "
+                       f"{f['p25_min']:.0f}-{f['p75_min']:.0f} min, 1 in 10 runs over {f['p90_min']:.0f} min.")
+        elif k == "trend":
+            if f.get("testable"):
+                txt = (f"getting **{f['direction']}**" if f["significant"] else "no clear change")
+                out.append(f"**Trend:** {txt} (last 14 days median {f['recent_median_min']:.0f} min vs "
+                           f"{f['baseline_median_min']:.0f} min before; p={f['p_value']}).")
+            else:
+                out.append(f"**Trend:** can't tell yet ({f.get('reason')}).")
+        elif k == "weekday_effect":
+            if f.get("significant"):
+                out.append(f"**Weekdays:** {f['worst_day']['weekday']} is worst "
+                           f"({f['worst_day']['pct_late']:.0f}% late) and {f['best_day']['weekday']} best "
+                           f"({f['best_day']['pct_late']:.0f}%); p={f['p_value']}.")
+            else:
+                why = f.get("reason") or f"p={f.get('p_value')}"
+                out.append(f"**Weekdays:** no clear pattern ({why}).")
     return out
 
 
@@ -144,6 +181,25 @@ def live_panel(path: str, has_trains: bool) -> None:
                 st.caption(f"Last auto-update {poller.last_run:%d %b %H:%M}: {describe_poll(poller.last_result)}")
         if msg := st.session_state.pop("live_msg", None):
             st.info(msg)
+
+        with st.form("import_hist", border=False):
+            st.markdown("**Historical data** (real, from Kaggle)")
+            c1, c2 = st.columns([3, 2], vertical_alignment="bottom")
+            src = c1.text_input("Downloaded Kaggle zip or folder",
+                                placeholder="e.g. ~/Downloads/archive.zip",
+                                help="Indian Railways Delay Dataset (rxydenxd) on kaggle.com, about 1 GB.")
+            go_imp = c2.form_submit_button("Import", use_container_width=True)
+        if go_imp and src.strip():
+            from ingest.kaggle_import import ImportFormatError, import_history
+            try:
+                with st.spinner("Importing historical data (large file, can take a few minutes)..."):
+                    with session(path) as con:
+                        res = import_history(con, Path(src.strip()).expanduser(), config.ROOT / "data" / "raw" / "kaggle")
+                st.session_state.live_msg = (f"Imported {res['observations_added']:,} station records "
+                                             f"for {res['trains']:,} trains.")
+            except (ImportFormatError, OSError) as e:
+                st.session_state.live_msg = f"Import failed: {e}"
+            st.rerun()
         st.caption("History builds up as runs are fetched. A train needs 5 completed runs before its stats show. "
                    "Free RapidAPI plans have small request limits.")
 
@@ -205,7 +261,8 @@ def _page_data(con, trains, m: str) -> dict:
     if no not in set(trains.train_no):
         no = "12951" if "12951" in set(trains.train_no) else trains.train_no[0]
         st.session_state[key] = no
-    return {"summary": train_summary(con, no, last_n=10), "stations": station_delays(con, no)}
+    return {"summary": train_summary(con, no, last_n=10), "stations": station_delays(con, no),
+            "insights": insights(con, no)}
 
 
 def _render(trains, page, m: str, path: str) -> None:
@@ -239,6 +296,13 @@ def _render(trains, page, m: str, path: str) -> None:
                     tooltip=["station_name", "runs", "late_runs", "pct_late", "avg_delay_min", "avg_added_delay_min"])
                 st.altair_chart(bars, use_container_width=True)
                 st.caption(f"Average arrival delay at each stop, in route order (n={int(df['runs'].max())} runs).")
+        ins = page["insights"]
+        if ins["enough_history"]:
+            with st.expander("Insights", expanded=False):
+                for line in fact_lines(ins["facts"]):
+                    st.markdown(f"- {line}")
+                st.caption("Patterns are only called real when a significance test passes (p < 0.05). "
+                           "Ask the chat while a train is running to get the expected arrival delay.")
 
     with chat_col:
         for role, msg in history:

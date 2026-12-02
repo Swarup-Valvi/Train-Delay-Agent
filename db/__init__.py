@@ -38,6 +38,11 @@ def connect(path: str | None = None, wait_s: float = 10.0) -> duckdb.DuckDBPyCon
                 raise
             time.sleep(0.25)
     con.execute(SCHEMA_PATH.read_text())
+    # Migration: sched_arr became nullable (historical data may lack timetable times).
+    nn = con.execute("""SELECT is_nullable FROM information_schema.columns
+                        WHERE table_name='observations' AND column_name='sched_arr'""").fetchall()
+    if nn and nn[0][0] == "NO":
+        con.execute("ALTER TABLE observations ALTER COLUMN sched_arr DROP NOT NULL")
     return con
 
 

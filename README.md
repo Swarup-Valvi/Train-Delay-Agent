@@ -122,6 +122,44 @@ These answers come from demo mode (synthetic data). Exact numbers depend on the 
 
 Follow-up questions ("how often is *it* delayed?") refer to the last train discussed. You can also give a name instead of a number ("Howrah Rajdhani").
 
+## Insights: statistics before the model
+
+Instead of handing the model raw numbers to interpret, [`analytics/insights.py`](analytics/insights.py) works out the insights with standard statistics. Each one comes with its sample size and how much it can be trusted. The `get_insights` tool hands the model a ranked list of these facts, and the UI shows the same list in an **Insights** panel.
+
+| Insight | Method | Example |
+|---|---|---|
+| Expected delay at destination | Past runs that were about this late at the current stop (±10 min, widened to ±20 if needed); median and 10th–90th percentile of their arrival delay | "14 min late at GAYA; on 38 similar past runs it reached New Delhi a median of 47.5 min late (usually 27–64)" |
+| How unusual today is | Percentile of today's delay among past delays at that stop | "later than 85% of past runs there" |
+| Late rate with uncertainty | Wilson 95% confidence interval | "late 92.7% (95% range 82.7–97.1%)" |
+| Typical vs worst case | Median, middle half, 90th percentile | "median 23 min, 1 in 10 runs over 45 min" |
+| Trend | Last 14 days vs the 30 before them, Mann-Whitney U test | "no clear change" unless p < 0.05 |
+| Weekday pattern | Chi-square test, flagged unreliable when expected counts are under 5 | "no reliable weekday pattern" |
+
+A pattern is only called real when its test passes at p < 0.05. Otherwise the model is told to say there's no clear pattern. Every method is tested against values worked out by hand ([`tests/test_insights.py`](tests/test_insights.py)).
+
+## Real historical data (Kaggle)
+
+Live mode can be backed by a year of real history: the [Indian Railways Delay Dataset](https://www.kaggle.com/datasets/rxydenxd/indian-railways-delay-dataset) on Kaggle.
+- **Size:** about 38 million station-level delay records, about 1 GB.
+- **Period:** 8 Feb 2025 to 7 Feb 2026.
+- **Origin:** scraped from etrain.info, which mirrors NTES.
+
+To import it:
+1. Download the zip from Kaggle. You need a free account.
+2. In the app, switch to **Live**, open **Live tracking**, paste the zip's path under **Historical data**, and press **Import**. Or use the command line:
+   ```bash
+   .venv/bin/python -m ingest.kaggle_import --inspect ~/Downloads/archive.zip   # check the files first
+   .venv/bin/python -m ingest.kaggle_import ~/Downloads/archive.zip             # import (or add --trains 12951 12301)
+   ```
+
+The import has these safeguards:
+- It checks the column layout before writing anything.
+- It drops delays outside −120 to 1440 minutes as scraping errors.
+- It restores leading zeros on train numbers.
+- Rows are tagged `source='kaggle-etrain'` and stored in the live database, alongside RapidAPI live data, since both are real.
+
+The raw files stay in `data/`, which is gitignored. No licence is stated for the dataset, so it isn't redistributed here.
+
 ## Rules the system enforces
 
 | Rule | Where |
@@ -155,10 +193,12 @@ db/schema.sql          tables
 db/__init__.py         connect (with lock retry), upsert, mixing guard
 db/seed.py             seeded synthetic generator (demo)
 analytics/queries.py   train_summary, station_delays, worst_stations, day_time_pattern
-agent/tools.py         search_train, get_live_status, get_delay_summary, get_worst_stations
+analytics/insights.py  statistics: distribution, Wilson CI, chi-square weekdays, trend test, projection
+agent/tools.py         search_train, get_live_status, get_delay_summary, get_worst_stations, get_insights
 agent/chat.py          Gemini function-calling loop
 ingest/provider.py     LiveStatusProvider interface, MockProvider
 ingest/rapidapi.py     RapidAPI IRCTC adapter
+ingest/kaggle_import.py  historical import from the Kaggle dataset
 ingest/collect.py      poller (CLI) and AutoPoller (background, used by the UI)
 app/ui.py              Streamlit: Demo/Live switch, live tracking, chat, badge, station chart (works on phones)
 tests/                 pytest
@@ -170,12 +210,14 @@ tests/                 pytest
 .venv/bin/pytest -q
 ```
 
-The suite has 53 tests:
+The suite has 73 tests:
 - **Analytics:** checked against a small dataset with the expected values worked out by hand.
 - **Tools:** including the fallback when the live source fails.
 - **Chat loop:** run with a fake Gemini client.
 - **RapidAPI parser:** tested on trimmed copies of real responses.
 - **Poller:** later polls update rows, and one failing train doesn't stop the others.
+- **Insights:** each statistic checked against values worked out by hand.
+- **Kaggle importer:** run on a small zip in the dataset's documented format.
 - **Mixing guards:** real and synthetic data can't be mixed.
 - **Shared database:** two processes using the file at once.
 - **UI:** demo builds its own data, live mode asks for a key, and tracking a train works.
@@ -190,6 +232,9 @@ The tests make no network calls.
 - **Synthetic patterns are planted.** The weekend effect and the busy junctions (DDU, CNB, PNBE, NGP, BZA) in demo mode were put there by the generator. They say nothing about real trains.
 - **The time-of-day pattern is weak.** Each train runs to one fixed timetable, so the by-hour breakdown only says something if a schedule changes.
 - **"Worst stations" means delay added at each stop**, not raw delay, which would always be highest near the end of a route.
+- **Kaggle importer not yet run on the real files.** It was built from the dataset's documented layout and tested on a sample in that format. The real columns still need checking with `--inspect`.
+- **Historical data is scraped.** The Kaggle dataset comes from etrain.info, not from the railway operator, and it ends in Feb 2026, so live polling is what keeps history current.
+- **Small samples give wide ranges.** With little history the confidence ranges are wide and patterns rarely pass their tests. That is deliberate: it stops the bot overstating thin data.
 - **No causes.** The data says how late, never why.
 - **The model can still word things badly.** The numbers come from tools, but the wording is Gemini's. The tool descriptions and system prompt steer it, and there are no automated checks of its answers.
 - **Single-user setup.** DuckDB allows one process to use the file at a time. That's fine for one UI plus one poller, but not a multi-user deployment.

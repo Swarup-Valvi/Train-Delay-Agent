@@ -149,3 +149,26 @@ def test_chat_keeps_history_for_followups(tools):
 def test_chat_blocked_response(tools):
     fake = FakeClient([NS(candidates=[], function_calls=None, text=None)])
     assert "couldn't" in ChatAgent(tools, client=fake, model="m").ask("x")
+
+
+def test_get_insights_tool_with_live_cache(con):
+    calls = []
+
+    class Counting(MockProvider):
+        def get_status(self, *a, **k):
+            calls.append(1)
+            return super().get_status(*a, **k)
+
+    t = Tools(con, Counting(now=datetime(2026, 2, 1, 12)))
+    call(t, "get_live_status", train_no="12301")
+    r = call(t, "get_insights", train_no="12301", include_live=True)
+    assert len(calls) == 1                     # reused the cached live status
+    kinds = [f["kind"] for f in r["facts"]]
+    assert kinds[0] == "projection" and r["synthetic"] and r["live_used"]["last_station_code"]
+    r2 = call(t, "get_insights", train_no="12301", include_live=False)
+    assert "projection" not in [f["kind"] for f in r2["facts"]] and len(calls) == 1
+
+
+def test_get_insights_live_failure_still_gives_history(con):
+    r = call(Tools(con, MockProvider(fail=True)), "get_insights", train_no="12951", include_live=True)
+    assert r["live_used"] is None and "live_note" in r and r["facts"][0]["kind"] == "late_rate"

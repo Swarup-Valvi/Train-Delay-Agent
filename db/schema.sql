@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS observations (
     run_date     DATE      NOT NULL,  -- date the run departed origin
     station_code VARCHAR   NOT NULL,
     seq          INTEGER   NOT NULL,  -- stop order on the route, 1 = origin
-    sched_arr    TIMESTAMP NOT NULL,
+    sched_arr    TIMESTAMP,           -- NULL if the timetable time is unknown
     actual_arr   TIMESTAMP,           -- NULL if not yet reached
     delay_min    INTEGER,             -- actual - scheduled, minutes
     observed_at  TIMESTAMP NOT NULL,

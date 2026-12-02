@@ -98,3 +98,18 @@ def test_live_track_a_train(app_env, monkeypatch):
     md = " ".join(m.value for m in at.markdown)
     assert "No observed runs" in md and "SYNTHETIC" not in md   # run still on its way
     assert any("Not enough history to chart" in i.value for i in at.info)
+
+
+def test_fact_lines():
+    from app.ui import fact_lines
+    facts = [
+        {"kind": "projection", "delay_now_min": 25, "station_code": "RTM", "similar_runs": 14,
+         "dest_median_min": 32.0, "dest_p10_min": 18.0, "dest_p90_min": 50.0},
+        {"kind": "late_rate", "pct_late": 50.0, "runs": 6, "ci95_low": 18.8, "ci95_high": 81.2},
+        {"kind": "weekday_effect", "testable": True, "significant": False, "p_value": 0.4},
+        {"kind": "trend", "testable": False, "reason": "not enough runs in one of the windows"},
+    ]
+    lines = fact_lines(facts)
+    assert "14 similar past runs arrived a median of 32 min late (usually 18-50)" in lines[0]
+    assert "95% range 19-81%" in lines[1]
+    assert "no clear pattern (p=0.4)" in lines[2] and "can't tell yet" in lines[3]

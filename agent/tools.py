@@ -3,6 +3,7 @@ the model only phrases it."""
 from __future__ import annotations
 
 import json
+import time
 from datetime import date, datetime
 from typing import Any, Callable
 
@@ -10,6 +11,7 @@ import duckdb
 
 from db import one
 
+from analytics.insights import insights
 from analytics.queries import MIN_RUNS, day_time_pattern, train_summary, worst_stations
 from ingest.provider import LiveStatusProvider, ProviderError
 
@@ -67,6 +69,24 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "get_insights",
+        "description": "Statistical insights for a train, ranked most useful first. Use for 'why/what should I expect/"
+                       "is it getting worse/what does this mean' questions and whenever a train is running now. "
+                       "Facts: projection (given today's delay at its last stop, how late similar past runs reached "
+                       "the destination: median and 10th-90th percentile range, with similar_runs), how_unusual_today "
+                       "(percentile of today's delay vs this stop's history), late_rate (with a 95% confidence range "
+                       "ci95_low-ci95_high), typical_delay (median, p90 = 1 in 10 runs is later than this), trend "
+                       "(last 14 days vs previous 30), weekday_effect. Only call a trend or weekday pattern real if its "
+                       "significant=true; otherwise say there's no clear pattern. include_live=true uses the current "
+                       "live position (reuses a recent get_live_status result).",
+        "input_schema": {
+            "type": "object",
+            "properties": {"train_no": {"type": "string"}, "include_live": {"type": "boolean"}},
+            "required": ["train_no", "include_live"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -94,11 +114,13 @@ class Tools:
         self._con_factory = con if callable(con) and not isinstance(con, duckdb.DuckDBPyConnection) else None
         self.con = None if self._con_factory else con
         self.provider = provider
+        self._live_cache: dict[str, tuple[float, dict]] = {}   # train_no -> (time, status)
         self._fns: dict[str, Callable[..., dict]] = {
             "search_train": self.search_train,
             "get_live_status": self.get_live_status,
             "get_delay_summary": self.get_delay_summary,
             "get_worst_stations": self.get_worst_stations,
+            "get_insights": self.get_insights,
         }
 
     # ---- dispatch -------------------------------------------------------
@@ -142,7 +164,9 @@ class Tools:
             return err
         try:
             s = self.provider.get_status(train_no)
-            return {"live_ok": True, **s.to_dict()}
+            out = {"live_ok": True, **s.to_dict()}
+            self._live_cache[train_no] = (time.monotonic(), out)
+            return out
         except ProviderError as e:
             error = str(e)
         except Exception as e:  # any failure of the live source is reported, never hidden
@@ -182,4 +206,35 @@ class Tools:
                "enough_history": runs >= MIN_RUNS}
         if out["enough_history"]:
             out["stations"] = [{"rank": i, **r} for i, r in enumerate(_records(df), start=1)]
+        return out
+
+    LIVE_CACHE_S = 600
+
+    def _live_position(self, train_no: str) -> dict | None:
+        """Last stop reached on the current run and the delay there, from a recent
+        live status (cached for 10 minutes to save API requests)."""
+        cached = self._live_cache.get(train_no)
+        if cached and time.monotonic() - cached[0] < self.LIVE_CACHE_S:
+            status = cached[1]
+        else:
+            status = self.get_live_status(train_no)
+        if not status.get("live_ok"):
+            return None
+        reached = [st for st in status.get("stations", []) if st.get("delay_min") is not None]
+        if not reached:
+            return None
+        last = reached[-1]
+        return {"last_station_code": last["station_code"], "delay_min": last["delay_min"],
+                "run_date": status.get("run_date"), "synthetic": status.get("synthetic")}
+
+    def get_insights(self, train_no: str, include_live: bool = False) -> dict:
+        if err := self._unknown(train_no):
+            return err
+        live = self._live_position(train_no) if include_live else None
+        out = insights(self.con, train_no, live=live)
+        out["synthetic"] = _is_synthetic(self.con, train_no)
+        if include_live:
+            out["live_used"] = live
+            if live is None:
+                out["live_note"] = "No usable live position (not running, not started, or live source failed)."
         return out
