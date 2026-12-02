@@ -7,6 +7,31 @@ A chatbot that answers train delay questions in two layers:
 
 A language model (Google Gemini) understands the question and writes the answer. **Every number comes from SQL or the live API, never from the model.** The model can only call four tools and phrase what they return.
 
+## Screenshots
+
+These come from a full run of the app on 3 Dec 2026, using real Gemini and RapidAPI calls. All images are in [`demo/`](demo/).
+
+### Demo mode (synthetic data)
+
+| | |
+|---|---|
+| ![Home](demo/01-demo-home.png) **Home**: Demo/Live switch, summary badge, station chart | ![Live status](demo/02-demo-live-status.png) **"What is the current status of train 12951?"** |
+| ![How often](demo/03-demo-how-often.png) **"How often is it delayed?"**, with sample size | ![Worst stations](demo/04-demo-worst-stations.png) **"Which stations on this route are delayed most often?"** |
+| ![Weekdays](demo/05-demo-weekdays.png) **"Is it worse on certain days?"** | ![Search by name](demo/06-demo-search-by-name.png) **Search by name**: "Which stations delay the Howrah Rajdhani most?" |
+
+### Live mode (real data)
+
+| | |
+|---|---|
+| ![Track](demo/07-live-track-train.png) **Track & fetch** 12301: 7 real stations stored | ![Rate limit](demo/08-live-refresh-all.png) **Refresh all** after the free RapidAPI quota ran out: a clear HTTP 429 message |
+| ![Fallback](demo/09-live-source-failed.png) **Live source failed**: the chat says so and gives the last stored observation and its time; under 5 runs it says there isn't enough history | |
+
+### On a phone
+
+| | | |
+|---|---|---|
+| ![Mobile demo](demo/10-mobile-demo.png) | ![Mobile chat](demo/11-mobile-chat.png) | ![Mobile live](demo/12-mobile-live.png) |
+
 ## Architecture
 
 ```mermaid
@@ -160,7 +185,7 @@ The tests make no network calls.
 ## Limitations
 
 - **Live data is crowd-sourced.** The RapidAPI IRCTC API says its running status "may vary". Treat it as a good guide, not the official record.
-- **Request limits.** Free RapidAPI plans allow few requests. Polling 20 trains every 10 minutes is about 2,900 requests a day. Track a few trains hourly instead. Each live-status chat question uses 1 request, or 2 when today's run hasn't started and yesterday's run is checked.
+- **Request limits.** Free RapidAPI plans allow few requests. The final test used up the free quota within about 10 requests (see screenshot 08). Polling 20 trains every 10 minutes is about 2,900 requests a day. Track a few trains hourly instead. Each live-status chat question uses 1 request, or 2 when today's run hasn't started and yesterday's run is checked.
 - **History only builds up while fetching runs.** Live mode starts with no history. Auto-update only runs while the app is open, so for unattended collection use the command-line poller. Missed runs are simply absent, and a run counts only once it has reached its destination.
 - **Synthetic patterns are planted.** The weekend effect and the busy junctions (DDU, CNB, PNBE, NGP, BZA) in demo mode were put there by the generator. They say nothing about real trains.
 - **The time-of-day pattern is weak.** Each train runs to one fixed timetable, so the by-hour breakdown only says something if a schedule changes.

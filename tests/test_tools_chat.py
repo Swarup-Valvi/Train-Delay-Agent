@@ -50,6 +50,18 @@ def test_live_status_failure_falls_back(con):
     assert last["observed_at"] and last["station_code"] and last["synthetic"]
 
 
+def test_fallback_picks_furthest_station_of_latest_poll():
+    from datetime import date as d_, datetime as dt
+    from db import upsert_observations
+    c = connect(":memory:")
+    c.execute("INSERT INTO trains VALUES ('X1','X','A','C','rapidapi-irctc')")
+    t = dt(2026, 12, 3, 3, 0)
+    upsert_observations(c, [("X1", d_(2026, 12, 2), code, i, t, t, i * 5, t, "rapidapi-irctc")
+                            for i, code in enumerate(["A", "B", "C"], start=1)])
+    r = json.loads(Tools(c, MockProvider(fail=True)).run("get_live_status", {"train_no": "X1"}))
+    assert r["last_observation"]["station_code"] == "C" and r["last_observation"]["delay_min"] == 15
+
+
 def test_live_status_unexpected_exception(con):
     class Boom(MockProvider):
         def get_status(self, *a, **k):

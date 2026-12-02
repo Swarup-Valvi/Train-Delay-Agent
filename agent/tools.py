@@ -150,7 +150,9 @@ class Tools:
         last = one(self.con, """
             SELECT run_date, station_code, delay_min, observed_at, source
             FROM observations WHERE train_no = ? AND delay_min IS NOT NULL
-            ORDER BY observed_at DESC LIMIT 1
+            -- latest poll, latest run, furthest station (one poll writes many rows
+            -- with the same observed_at)
+            ORDER BY observed_at DESC, run_date DESC, seq DESC LIMIT 1
         """, [train_no])
         out = {"live_ok": False, "error": f"Live source '{self.provider.name}' failed: {error}",
                "last_observation": None}

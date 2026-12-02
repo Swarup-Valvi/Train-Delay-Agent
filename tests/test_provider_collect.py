@@ -58,7 +58,7 @@ def test_http_error_becomes_provider_error(monkeypatch):
     def boom(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 429, "Too Many", {}, None)
     monkeypatch.setattr(rapidapi.urllib.request, "urlopen", boom)
-    with pytest.raises(ProviderError, match="429"):
+    with pytest.raises(ProviderError, match="429.*request limit"):
         RapidApiIrctcProvider(api_key="k").get_status("12951")
 
 

@@ -156,7 +156,10 @@ class RapidApiIrctcProvider(LiveStatusProvider):
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
-            raise ProviderError(f"HTTP {e.code} from {self.host}") from None
+            hint = {429: "request limit reached on your RapidAPI plan, try again later",
+                    403: "not subscribed to this API, or the key is wrong",
+                    401: "the RapidAPI key is wrong"}.get(e.code, "")
+            raise ProviderError(f"HTTP {e.code} from {self.host}" + (f" ({hint})" if hint else "")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise ProviderError(f"could not reach {self.host}: {e}") from None
         except json.JSONDecodeError:
