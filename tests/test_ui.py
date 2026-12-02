@@ -41,6 +41,7 @@ def test_app_renders_without_api_key(tmp_path, monkeypatch):
     c = connect(str(db)); generate(c, seed=1, end=date(2026, 1, 31)); c.close()
     monkeypatch.setenv("TRAIN_DB_PATH", str(db))
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("DATA_MODE", "demo")
     import importlib, db as dbmod
     importlib.reload(dbmod)
     at = AppTest.from_file("../app/ui.py", default_timeout=30).run()
@@ -48,4 +49,4 @@ def test_app_renders_without_api_key(tmp_path, monkeypatch):
     md = " ".join(m.value for m in at.markdown)
     assert "SYNTHETIC DATA" in md
     assert at.selectbox[0].value == "12951"
-    assert any("Synthetic data" in c.value for c in at.caption)
+    assert any("Demo mode" in c.value for c in at.caption)

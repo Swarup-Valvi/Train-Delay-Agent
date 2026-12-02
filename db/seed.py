@@ -13,7 +13,7 @@ import argparse
 import random
 from datetime import date, datetime, timedelta
 
-from db import one, connect, upsert_observations
+from db import check_kind, connect, one, upsert_observations
 
 SOURCE = "synthetic"
 
@@ -60,6 +60,7 @@ LEG_MINUTES = 150  # scheduled time between consecutive stops
 
 
 def generate(con, seed: int = 42, days: int = DAYS, end: date | None = None) -> None:
+    check_kind(con, synthetic=True)
     rng = random.Random(seed)
     end = end or date.today() - timedelta(days=1)
     start = end - timedelta(days=days - 1)
@@ -98,6 +99,9 @@ def main() -> None:
     ap.add_argument("--db", default=None)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+    import config
+    if args.db is None and config.is_live():
+        raise SystemExit("Refusing to seed synthetic data in live mode. Unset DATA_MODE or set it to demo.")
     con = connect(args.db)
     generate(con, seed=args.seed)
     n = one(con, "SELECT count(*) FROM observations WHERE source='synthetic'")[0]

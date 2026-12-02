@@ -16,7 +16,7 @@ from datetime import date, datetime
 
 import duckdb
 
-from db import one, session, upsert_observations
+from db import check_kind, one, session, upsert_observations
 from ingest.provider import LiveStatus, LiveStatusProvider
 
 log = logging.getLogger("collect")
@@ -68,6 +68,7 @@ def store_statuses(con: duckdb.DuckDBPyConnection, fetched: dict) -> dict[str, i
             out[no] = 0
             continue
         try:
+            check_kind(con, synthetic=s.synthetic)
             _ensure_train(con, s, name)
             rows = rows_from_status(s)
             upsert_observations(con, rows)
@@ -91,7 +92,7 @@ def poll_once(con: duckdb.DuckDBPyConnection, provider: LiveStatusProvider,
 def main() -> None:
     from dotenv import load_dotenv
 
-    from ingest.rapidapi import get_provider
+    import config
 
     load_dotenv()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -102,8 +103,8 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
-    provider = get_provider()
-    log.info("provider: %s", provider.name)
+    provider = config.provider()
+    log.info("mode: %s, provider: %s, db: %s", config.mode(), provider.name, args.db or config.db_path())
     while True:
         # Hold the database only for reads/writes, never during API calls,
         # so the UI can use it between them.
@@ -111,6 +112,8 @@ def main() -> None:
         if not train_nos:
             with session(args.db) as con:
                 train_nos = all_train_nos(con)
+            if not train_nos:
+                raise SystemExit("No trains in the database yet. Pass --trains 12951 ... to start tracking some.")
         fetched = fetch_statuses(provider, train_nos)
         with session(args.db) as con:
             res = store_statuses(con, fetched)

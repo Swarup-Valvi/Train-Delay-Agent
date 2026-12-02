@@ -10,7 +10,10 @@ from typing import Iterator
 import duckdb
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-DEFAULT_DB = os.environ.get("TRAIN_DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "trains.duckdb"))
+
+
+class DataMixError(RuntimeError):
+    """Refused to put synthetic and real data in the same database."""
 
 
 def connect(path: str | None = None, wait_s: float = 10.0) -> duckdb.DuckDBPyConnection:
@@ -20,7 +23,9 @@ def connect(path: str | None = None, wait_s: float = 10.0) -> duckdb.DuckDBPyCon
     poller each open short-lived connections. If the file is locked by the
     other process, retry for up to `wait_s` seconds.
     """
-    path = path or os.environ.get("TRAIN_DB_PATH") or DEFAULT_DB
+    if path is None:
+        import config
+        path = config.db_path()
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait_s
@@ -82,3 +87,18 @@ def one(con: duckdb.DuckDBPyConnection, sql: str, params=None):
     (DuckDB 2.x refuses new work while a result is only partly fetched)."""
     rows = con.execute(sql, params or []).fetchall()
     return rows[0] if rows else None
+
+
+def check_kind(con: duckdb.DuckDBPyConnection, synthetic: bool) -> None:
+    """Raise DataMixError if the database already holds the other kind of data.
+
+    A database is either all synthetic (demo) or all real (live), never both,
+    so stats can never average real and made-up delays together.
+    """
+    rows = con.execute("SELECT DISTINCT source = 'synthetic' FROM trains").fetchall()
+    kinds = {r[0] for r in rows}
+    if kinds and kinds != {synthetic}:
+        have, want = ("synthetic", "real") if synthetic is False else ("real", "synthetic")
+        raise DataMixError(
+            f"This database holds {have} data; refusing to add {want} data. "
+            "Use DATA_MODE=demo for synthetic data and DATA_MODE=live for real data.")

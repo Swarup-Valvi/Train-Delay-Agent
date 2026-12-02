@@ -15,7 +15,7 @@ from dotenv import load_dotenv  # noqa: E402
 
 from analytics.queries import LATE_THRESHOLD, station_delays, train_summary  # noqa: E402
 from db import session  # noqa: E402
-from ingest.rapidapi import get_provider  # noqa: E402
+import config  # noqa: E402
 
 load_dotenv(ROOT / ".env")
 
@@ -56,7 +56,7 @@ def get_agent():
     if "agent" not in st.session_state:
         from agent.chat import ChatAgent
         from agent.tools import Tools
-        st.session_state.agent = ChatAgent(Tools(session, get_provider()))
+        st.session_state.agent = ChatAgent(Tools(session, config.provider()))
     return st.session_state.agent
 
 
@@ -98,7 +98,12 @@ def _page_data(con, trains) -> dict:
 
 def _render(trains, page) -> None:
     if trains.empty:
-        st.error("Database is empty. Run `python -m db.seed` first.")
+        st.title("🚆 Train Delay Agent")
+        if config.is_live():
+            st.info("Live mode: no trains tracked yet. Start the poller, e.g. "
+                    "`python -m ingest.collect --trains 12951 --interval 3600`.")
+        else:
+            st.error("Demo database is empty. Run `python -m db.seed` first.")
         return
 
     st.session_state.setdefault("history", [])
@@ -115,8 +120,11 @@ def _render(trains, page) -> None:
     text, colour = badge(summary, synthetic)
     st.markdown(f":{colour}-background[{text}]")
     note = f"Late = more than {LATE_THRESHOLD} min after schedule at the destination."
-    if (trains.source == "synthetic").any():
-        note += " :orange[Synthetic data: generated for development, not real Indian Railways data.]"
+    if config.is_live():
+        note = ":green[**Live mode**: real running data from RapidAPI (crowd-sourced, may be inaccurate).] " + note
+    else:
+        note = (":orange[**Demo mode**: synthetic data generated for development, not real Indian Railways data.] "
+                + note)
     st.caption(note)
 
     # Columns sit side by side on desktop and stack (chat first) on phones.

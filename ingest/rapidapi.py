@@ -178,11 +178,3 @@ class RapidApiIrctcProvider(LiveStatusProvider):
         if prev.stations and not data.get("at_dstn"):
             return prev
         return today
-
-
-def get_provider() -> LiveStatusProvider:
-    """LIVE_PROVIDER=mock|rapidapi. Default: rapidapi when RAPIDAPI_KEY is set, else mock."""
-    from ingest.provider import MockProvider
-
-    choice = os.environ.get("LIVE_PROVIDER") or ("rapidapi" if os.environ.get("RAPIDAPI_KEY") else "mock")
-    return RapidApiIrctcProvider() if choice == "rapidapi" else MockProvider()

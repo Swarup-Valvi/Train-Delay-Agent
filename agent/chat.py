@@ -86,10 +86,10 @@ def build_agent(db_path: str | None = None, provider=None) -> ChatAgent:
     from dotenv import load_dotenv
 
     from db import connect
-    from ingest.rapidapi import get_provider
+    import config
 
     load_dotenv()
-    return ChatAgent(Tools(connect(db_path), provider or get_provider()))
+    return ChatAgent(Tools(connect(db_path), provider or config.provider()))
 
 
 def main() -> None:

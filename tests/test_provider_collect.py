@@ -79,14 +79,42 @@ def test_fetch_sends_headers(monkeypatch):
     assert s.source == "rapidapi-irctc" and p.last_meta["train_name"].startswith("Mumbai Central")
 
 
-def test_get_provider_choice(monkeypatch):
-    monkeypatch.delenv("LIVE_PROVIDER", raising=False)
-    monkeypatch.delenv("RAPIDAPI_KEY", raising=False)
-    assert rapidapi.get_provider().name == "mock"
-    monkeypatch.setenv("RAPIDAPI_KEY", "k")
-    assert rapidapi.get_provider().name == "rapidapi-irctc"
-    monkeypatch.setenv("LIVE_PROVIDER", "mock")
-    assert rapidapi.get_provider().name == "mock"
+def test_mode_picks_db_and_provider(monkeypatch):
+    import config
+    monkeypatch.delenv("DATA_MODE", raising=False)
+    monkeypatch.delenv("TRAIN_DB_PATH", raising=False)
+    assert config.mode() == "demo" and config.db_path().endswith("data/demo.duckdb")
+    assert config.provider().name == "mock"
+    monkeypatch.setenv("DATA_MODE", "live")
+    assert config.db_path().endswith("data/live.duckdb")
+    assert config.provider().name == "rapidapi-irctc"
+    monkeypatch.setenv("DATA_MODE", "prod")
+    with pytest.raises(ValueError):
+        config.mode()
+
+
+def test_real_data_refused_in_synthetic_db():
+    from db import DataMixError
+    con = connect(":memory:")
+    generate(con, seed=1, end=date(2026, 1, 31))
+    res = poll_once(con, FixtureProvider(FIX), ["12951"])
+    assert "refusing" in res["12951"]
+    assert one(con, "SELECT count(*) FROM observations WHERE source = 'rapidapi-irctc'") == (0,)
+
+
+def test_synthetic_seed_refused_in_real_db():
+    from db import DataMixError
+    con = connect(":memory:")
+    poll_once(con, FixtureProvider(FIX), ["12951"])
+    with pytest.raises(DataMixError):
+        generate(con, seed=1, end=date(2026, 1, 31))
+
+
+def test_mock_data_refused_in_real_db():
+    con = connect(":memory:")
+    poll_once(con, FixtureProvider(FIX), ["12951"])
+    res = poll_once(con, MockProvider(now=datetime(2026, 2, 1, 12)), ["12951"])
+    assert "refusing" in res["12951"]
 
 
 # ---- poller --------------------------------------------------------------
